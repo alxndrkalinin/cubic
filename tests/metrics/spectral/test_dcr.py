@@ -593,6 +593,8 @@ def test_dcr_sectioned_refinement_retains_curves_and_searches_narrowed_bounds(
         assert curves.shape[1:] == data["radii"].shape
         assert np.all(np.isfinite(curves))
         for curve, peak in zip(curves[-num_highpass:], data["peaks"][-num_highpass:]):
+            # A refined peak lies inside its bounds, or there is none (0, 0).
+            assert peak[0] == 0 or low <= peak[0] <= high
             np.testing.assert_array_equal(
                 peak, real_peak_finder(data["radii"], curve, r_min=low, r_max=high)
             )
