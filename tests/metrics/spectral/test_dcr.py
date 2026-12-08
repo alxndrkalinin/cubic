@@ -558,12 +558,18 @@ def test_dcr_sectioned_refinement_retains_curves_and_searches_narrowed_bounds(
     refined_bounds: list[tuple[float, float]] = []
     real_peak_finder = dcr_mod._find_peak_in_curve
 
-    def record_ranges(*_args, **_kwargs):
+    def record_ranges(*_args: object, **_kwargs: object) -> tuple[float, ...]:
         ranges = next(sector_ranges)
         expected_bounds.append(ranges[:2])
         return ranges
 
-    def record_peak(radii, curve, r_min=0.0, r_max=0.9, **kwargs):
+    def record_peak(
+        radii: np.ndarray,
+        curve: np.ndarray,
+        r_min: float = 0.0,
+        r_max: float = dcr_mod._PEAK_MAX_RADIUS,
+        **kwargs: object,
+    ) -> tuple[float, float]:
         if expected_bounds:
             refined_bounds.append((r_min, r_max))
         return real_peak_finder(radii, curve, r_min=r_min, r_max=r_max, **kwargs)
