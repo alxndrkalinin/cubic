@@ -273,7 +273,8 @@ def test_richardson_lucy_xp_noncirc_mask(device: str, gpu_available: bool) -> No
     interior = (slice(1, 6), slice(1, 8))
     observed = np.zeros((6, 9))
     observed[interior] = image * mask
-    weights = np.ones_like(observed)
+    # Pixels outside the image are unobserved, like masked-out ones.
+    weights = np.zeros_like(observed)
     weights[interior] = mask
     initial = observed.mean()
     # The first estimate is uniform and the PSF sums to one. Use spatial
@@ -294,6 +295,40 @@ def test_richardson_lucy_xp_noncirc_mask(device: str, gpu_available: bool) -> No
     assert get_device(result) == device
     np.testing.assert_allclose(asnumpy(result), expected, rtol=1e-10, atol=1e-10)
     np.testing.assert_array_equal(asnumpy(data), np.arange(1, 36).reshape(5, 7))
+
+
+@pytest.mark.parametrize("use_mask", [False, True])
+@pytest.mark.parametrize("device", ["CPU", "GPU"])
+def test_richardson_lucy_xp_noncirc_keeps_flat_image_flat(
+    device: str, use_mask: bool, gpu_available: bool
+) -> None:
+    """A flat image stays flat up to its borders under non-circulant RL.
+
+    Outside the observed image the ratio is zero, so the sensitivity map must
+    weight that region by zero as well; weighting it by one divides border
+    pixels by too large a sensitivity and darkens them every iteration.
+    """
+    if device == "GPU" and not gpu_available:
+        pytest.skip("GPU not available")
+    image = np.ones((24, 28))
+    psf = _gaussian_psf((7, 7), sigmas=(1.5, 1.5), dtype=np.float64)
+    mask = None
+    if use_mask:
+        mask = np.ones_like(image)
+        mask[10:13, 0:4] = 0  # an unobserved patch touching the border
+
+    result = richardson_lucy_xp(
+        to_device(image, device),
+        to_device(psf, device),
+        n_iter=10,
+        noncirc=True,
+        mask=None if mask is None else to_device(mask, device),
+    )
+
+    assert get_device(result) == device
+    # The ratio's 1e-6 epsilon shrinks every pixel alike by about 1e-6 per
+    # iteration; unit exterior weights miss by more than 0.5 at the borders.
+    np.testing.assert_allclose(asnumpy(result), image, rtol=0, atol=1e-5)
 
 
 # --- Shape validation --------------------------------------------------------
