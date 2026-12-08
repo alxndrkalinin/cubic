@@ -74,9 +74,10 @@ def downscale_and_filter(
 
     Notes
     -----
-    When available, cuCIM rank median filters 2D uint8 GPU images in reflect
-    mode with square footprints. Both image sides must be at least 256 pixels
-    and the filter width must be odd and at least 25 pixels for this path.
+    After downscaling, cuCIM rank median can filter 2D uint8 GPU images in
+    reflect mode with square footprints. Both image sides must be at least
+    256 pixels, and the filter width must be odd and at least 25 pixels. The
+    filter radius must fit within the shorter image side.
 
     """
     if filter_shape not in ("square", "circular"):
@@ -109,6 +110,7 @@ def downscale_and_filter(
             and isinstance(filter_size, (int, np.integer))
             and filter_size >= 25
             and filter_size % 2 == 1
+            and filter_size // 2 <= min(image.shape)
             and get_device(image) == "GPU"
         ):
             try:
