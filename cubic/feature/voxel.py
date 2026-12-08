@@ -9,7 +9,7 @@ from collections.abc import Mapping
 import numpy as np
 import numpy.typing as npt
 
-from ..cuda import asnumpy, on_device_of, get_array_module
+from ..cuda import on_device_of, to_same_device
 from ..skimage import measure
 
 
@@ -131,16 +131,19 @@ def norm_features_by_range(
     min_max_ranges: Mapping[str, tuple[float, float] | np.ndarray],
 ) -> np.ndarray:
     """Normalize features using explicit bounds or arrays of percentiles."""
-    # Percentile arrays can come from a table on a different device.
-    bounds = [min_max_ranges[feature] for feature in features]
-    bounds = [bound if isinstance(bound, tuple) else asnumpy(bound) for bound in bounds]
-    # dtype=float is required: integer ranges would truncate the zero-range
-    # epsilon below back to 0 and produce infinities.
-    xp = get_array_module(feature_values)  # type: ignore[arg-type]
+    # Bounds may be tuples or percentile arrays, of scalars on either device;
+    # float() reads each one on the host. The float dtype is required: integer
+    # ranges would truncate the zero-range epsilon below back to 0 and produce
+    # infinities.
+    bounds = np.array(
+        [[float(min_max_ranges[f][0]), float(min_max_ranges[f][1])] for f in features]
+    )
+    mins = bounds[:, 0]
+    ranges = bounds[:, 1] - mins
+    ranges[ranges == 0] = np.finfo(np.float32).eps
     with on_device_of(feature_values):
-        mins = xp.asarray([bound[0] for bound in bounds], dtype=float)
-        ranges = xp.asarray([bound[1] - bound[0] for bound in bounds], dtype=float)
-        ranges[ranges == 0] = np.finfo(np.float32).eps
+        mins = to_same_device(mins, feature_values)  # type: ignore[arg-type]
+        ranges = to_same_device(ranges, feature_values)  # type: ignore[arg-type]
         return (feature_values - mins) / ranges
 
 

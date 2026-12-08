@@ -111,11 +111,15 @@ def test_extract_features_normalizes_on_gpu(gpu_available: bool) -> None:
     np.testing.assert_allclose(asnumpy(values), [[1, 0, 0.5], [0, 1, 0]])
 
 
+@pytest.mark.parametrize("as_tuple", [False, True])
 @pytest.mark.parametrize("use_gpu", [False, True])
 def test_extract_features_with_gpu_percentile_ranges(
-    use_gpu: bool, gpu_available: bool
+    use_gpu: bool, as_tuple: bool, gpu_available: bool
 ) -> None:
-    """Bounds computed from a GPU table also normalize host features."""
+    """Bounds computed from a GPU table also normalize host features.
+
+    The bounds may be the percentile array or a tuple of its GPU scalars.
+    """
     if not gpu_available:
         pytest.skip("GPU not available")
     labels = np.array([[0, 1, 1], [2, 0, 0]], dtype=np.int32)
@@ -125,6 +129,8 @@ def test_extract_features_with_gpu_percentile_ranges(
     )
     assert get_device(bounds["area"]) == "GPU"
     np.testing.assert_array_equal(asnumpy(bounds["area"]), [1, 2])
+    if as_tuple:
+        bounds = {"area": (bounds["area"][0], bounds["area"][1])}
 
     target = ascupy(labels) if use_gpu else labels
     _, values, _ = voxel.extract_features(target, ["area"], bounds)
