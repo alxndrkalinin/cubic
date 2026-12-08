@@ -203,6 +203,29 @@ def test_regionprops_table_gpu_filters_object_columns(
         np.testing.assert_array_equal(asnumpy(image), expected_image)
 
 
+@pytest.mark.parametrize(("dtype", "background"), [(np.int16, -1), (np.int32, -254)])
+def test_regionprops_table_gpu_ignores_negative_background(
+    dtype: type[np.signedinteger], background: int, gpu_available: bool
+) -> None:
+    """Negative pixels are background, even if cuCIM's unsigned dtype wraps them."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    labels = np.array(
+        [[background, background, 0, 4, 4], [2, background, 2, 0, 4]],
+        dtype=dtype,
+    )
+    gpu_labels = ascupy(labels)
+    properties = ["area", "bbox"]
+
+    expected = voxel.regionprops_table(labels, properties=properties)
+    result = voxel.regionprops_table(gpu_labels, properties=properties)
+
+    assert result.keys() == expected.keys()
+    for name, column in expected.items():
+        np.testing.assert_array_equal(asnumpy(result[name]), column)
+    np.testing.assert_array_equal(asnumpy(gpu_labels), labels)
+
+
 def test_regionprops_table_gpu_filters_list_column(
     monkeypatch: pytest.MonkeyPatch, gpu_available: bool
 ) -> None:

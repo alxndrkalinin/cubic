@@ -4,6 +4,7 @@ Executing regionprops on GPU currently does not provide performance gains, see:
 https://github.com/rapidsai/cucim/issues/241
 """
 
+from typing import cast
 from itertools import compress
 from collections.abc import Mapping
 
@@ -71,7 +72,18 @@ def regionprops_table(
         # process worker, so it would scramble the output column order across
         # multiprocessing workers and misalign the pooled feature matrix.
         properties_kwarg["properties"] = list(dict.fromkeys([*properties, "label"]))
+    gpu_labels = cast(np.ndarray, label_image) if is_gpu_array(label_image) else None
     with on_device_of(label_image):
+        if (
+            gpu_labels is not None
+            and gpu_labels.dtype.kind == "i"
+            and gpu_labels.size
+            and int(gpu_labels.min()) < 0
+        ):
+            # Interpret negatives as background before cuCIM narrows labels to
+            # an unsigned dtype, where they could wrap onto a positive label.
+            gpu_labels = np.maximum(gpu_labels, 0)
+            label_image = gpu_labels
         table = measure.regionprops_table(
             label_image,
             intensity_image,
@@ -79,10 +91,10 @@ def regionprops_table(
             extra_properties=extra_properties,
             **properties_kwarg,
         )
-        if is_gpu_array(label_image) and table["label"].size:
+        if gpu_labels is not None and table["label"].size:
             # cuCIM includes a row for every label up to the maximum. Retain
             # rows for labels present in the image and preserve column types.
-            present = np.bincount(label_image.ravel())[table["label"]] > 0  # type: ignore[union-attr]
+            present = np.bincount(gpu_labels.ravel())[table["label"]] > 0
             if not bool(present.all()):
                 host_present = None
                 for name, column in table.items():
