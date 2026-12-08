@@ -71,6 +71,35 @@ def test_gpu_square_median_matches_scipy(
     np.testing.assert_array_equal(actual, expected)
 
 
+def test_rank_median_largest_window_matches_reflected_median(
+    gpu_available: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Match a reflect-padded median where the radius equals the shorter side."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    if segment_utils._cu_rank is None:
+        pytest.skip("cuCIM rank filters not installed")
+    rank_median = _track_rank(monkeypatch)
+    rng = np.random.default_rng(1)
+    image = rng.integers(0, 255, (256, 300), dtype=np.uint8, endpoint=True)
+    size = 2 * min(image.shape) + 1
+
+    result = asnumpy(
+        downscale_and_filter(
+            ascupy(image), downscale_factor=1, filter_size=size, filter_mode="reflect"
+        )
+    )
+
+    rank_median.assert_called_once()
+    # A full SciPy reference is slow at this size, so check sampled pixels.
+    padded = np.pad(image, size // 2, mode="symmetric")
+    rows, cols = rng.integers(0, image.shape, (200, 2)).T
+    expected = [
+        np.median(padded[r : r + size, c : c + size]) for r, c in zip(rows, cols)
+    ]
+    np.testing.assert_array_equal(result[rows, cols], expected)
+
+
 def test_rank_median_uses_image_device(monkeypatch: pytest.MonkeyPatch) -> None:
     """Allocate the footprint on the image device and restore the active GPU."""
     cuda = CUDAManager()
