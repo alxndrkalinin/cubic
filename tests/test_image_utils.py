@@ -173,6 +173,60 @@ def test_img_mse_shape_mismatch_raises() -> None:
         img_mse(np.zeros((4, 4)), np.zeros((4, 5)))
 
 
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize("dtype, value", [(np.uint8, 20), (np.uint16, 65535)])
+def test_img_mse_unsigned_pixels(
+    dtype: type, value: int, use_gpu: bool, gpu_available: bool
+) -> None:
+    """Subtract and square unsigned pixels in a dtype that can hold the error."""
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    a = np.zeros((2, 3), dtype=dtype)
+    b = np.full_like(a, value)
+    if use_gpu:
+        a, b = ascupy(a), ascupy(b)
+
+    assert float(img_mse(a, b)) == value**2
+    assert float(img_mse(b, a)) == value**2
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_img_mse_keeps_adjacent_uint64_values_distinct(
+    use_gpu: bool, gpu_available: bool
+) -> None:
+    """A cast before subtraction would collapse adjacent large values."""
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    a = np.array([2**64 - 1], dtype=np.uint64)
+    b = np.array([2**64 - 2], dtype=np.uint64)
+    if use_gpu:
+        a, b = ascupy(a), ascupy(b)
+
+    assert float(img_mse(a, b)) == 1.0
+    assert float(img_mse(b, a)) == 1.0
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize(
+    "signed, unsigned",
+    [(2**63 - 1, 2**63), (2**63 - 1, 2**63 - 2), (-3, 2), (-(2**63), 2**64 - 1)],
+)
+def test_img_mse_mixed_wide_integers(
+    signed: int, unsigned: int, use_gpu: bool, gpu_available: bool
+) -> None:
+    """Keep adjacent mixed integer codes distinct and handle negative pixels."""
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    a = np.array([signed], dtype=np.int64)
+    b = np.array([unsigned], dtype=np.uint64)
+    if use_gpu:
+        a, b = ascupy(a), ascupy(b)
+    expected = float((signed - unsigned) ** 2)
+
+    assert float(img_mse(a, b)) == expected
+    assert float(img_mse(b, a)) == expected
+
+
 def test_random_crop_and_block_coords_accept_2d() -> None:
     """2D input uses the trailing two axes (``shape[1:]`` used to unpack-fail)."""
     assert random_crop(np.zeros((10, 10)), 4).shape == (4, 4)
