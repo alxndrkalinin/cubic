@@ -732,7 +732,7 @@ def _dcr_curve_3d_sectioned(
                 sigma_max=sigma_max_r,
             )
 
-            for sigma_hp in refined_sigmas:
+            for sigma_hp in np.unique(refined_sigmas):
                 filtered = _highpass_filter(image, sigma_hp)
                 sr = _compute_decorrelation_curve_sectioned(filtered, **common_kwargs)  # type: ignore[arg-type]
                 radii, d_curve, _ = sr[sector_name]
@@ -882,11 +882,6 @@ def _generate_highpass_sigmas(
     sigma_max : float or None
         Maximum sigma, raised to sigma_min if needed. If None, starts at
         min(image_shape) / 2.
-
-    Returns
-    -------
-    np.ndarray
-        Distinct sigmas in ascending order, at most ``num_highpass`` of them.
     """
     sigma_min = max(sigma_min, 1.0)
     if sigma_max is None:
@@ -896,9 +891,7 @@ def _generate_highpass_sigmas(
         return np.array([sigma_min], dtype=np.float32)
     log_min = np.log(sigma_min)
     log_max = np.log(sigma_max)
-    sigmas = np.exp(np.linspace(log_min, log_max, num_highpass)).astype(np.float32)
-    # A sigma_max clamped to sigma_min repeats one sigma; filter with it once.
-    return np.unique(sigmas)
+    return np.exp(np.linspace(log_min, log_max, num_highpass)).astype(np.float32)
 
 
 def dcr_resolution(
