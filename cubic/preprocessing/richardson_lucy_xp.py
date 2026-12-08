@@ -169,10 +169,11 @@ def richardson_lucy_xp(
     else:
         estimate = image
 
+    htones = np.ones_like(image)
     if mask is not None:
-        htones = np.ones_like(image) * mask
-    else:
-        htones = np.ones_like(image)
+        # Match the image's centered placement in the extended domain. Keep
+        # the same exterior weights as the unmasked non-circulant path.
+        crop_center(htones, mask.shape)[...] = mask
 
     htones = np.real(np.fft.ifftn(np.fft.fftn(htones) * otf_conj))
     htones[htones < 1e-6] = 1
