@@ -180,6 +180,9 @@ def morphology_correlations(
         sorted_pred = pred_labels[pred_order]
         for th in thresholds:
             true_ids, pred_ids = matches_per_threshold[th]
+            # Matches may be lists or arrays on either device.
+            true_ids = to_same_device(true_ids, sorted_true).ravel()
+            pred_ids = to_same_device(pred_ids, sorted_pred).ravel()
             if (
                 true_ids.size < 2
                 or true_ids.size != pred_ids.size
@@ -189,8 +192,6 @@ def morphology_correlations(
                 correlations[th] = _nan_dict(feature_names)
                 continue
 
-            true_ids = to_same_device(true_ids, sorted_true).ravel()
-            pred_ids = to_same_device(pred_ids, sorted_pred).ravel()
             true_rows, true_found = _label_rows(sorted_true, true_ids)
             pred_rows, pred_found = _label_rows(sorted_pred, pred_ids)
             valid_pairs = true_found & pred_found

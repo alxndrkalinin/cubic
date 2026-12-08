@@ -149,6 +149,16 @@ def test_morphology_correlations_gpu_skips_labels_absent_below_max(
     assert result[0.5]["area"] == pytest.approx(expected[0.5]["area"])
 
 
+def test_morphology_correlations_accepts_list_matches() -> None:
+    """Matches given as Python lists are paired like arrays."""
+    labels = _labels_3d()
+    matches = {0.5: ([1, 2, 3, 4, 5], [1, 2, 3, 4, 5])}
+
+    correlations = morphology_correlations(labels, labels, ["area"], [0.5], matches)
+
+    assert correlations[0.5]["area"] == pytest.approx(1.0)
+
+
 def test_morphology_correlations_unmatched_threshold_is_nan() -> None:
     """A threshold with no matches yields NaN for every expanded column."""
     labels = _labels_3d()
