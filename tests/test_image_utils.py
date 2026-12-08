@@ -4,8 +4,9 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy.signal.windows import tukey
 
-from cubic.cuda import ascupy, asnumpy
+from cubic.cuda import ascupy, asnumpy, get_device
 from cubic.scipy import ndimage
 from cubic.image_utils import (
     _SAMPLE_MAX_VALUES,
@@ -249,8 +250,6 @@ def test_tukey_window_single_element_axis() -> None:
 
 def test_tukey_window_matches_scipy() -> None:
     """The 1D window still matches ``scipy.signal.windows.tukey``."""
-    from scipy.signal.windows import tukey
-
     from cubic.image_utils import _tukey_window_1d
 
     for n in (1, 2, 8, 17):
@@ -261,6 +260,27 @@ def test_tukey_window_matches_scipy() -> None:
                 atol=1e-6,
                 err_msg=f"n={n} alpha={alpha}",
             )
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.int32])
+def test_tukey_window_integer_images(
+    dtype: type, use_gpu: bool, gpu_available: bool
+) -> None:
+    """Apply a fractional taper without truncating integer image intensities."""
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    image = np.arange(1, 57, dtype=dtype).reshape(7, 8)
+    original = image.copy()
+    data = ascupy(image) if use_gpu else image
+    result = tukey_window(data, alpha=1)
+
+    assert get_device(result) == ("GPU" if use_gpu else "CPU")
+    assert np.issubdtype(result.dtype, np.floating)
+    np.testing.assert_allclose(
+        asnumpy(result), original * np.outer(tukey(7, 1), tukey(8, 1)), rtol=1e-6
+    )
+    np.testing.assert_array_equal(asnumpy(data), original)
 
 
 @pytest.mark.parametrize("use_gpu", [False, True])

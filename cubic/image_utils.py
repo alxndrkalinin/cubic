@@ -643,10 +643,14 @@ def tukey_window(data: np.ndarray, alpha: float = 0.1) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Windowed copy of *data*.
+        Windowed copy of *data*. Integer and boolean inputs yield
+        floating-point output.
     """
     xp = get_array_module(data)
-    result = data.copy()
+    dtype = data.dtype
+    if dtype.kind in "biu":
+        dtype = np.result_type(dtype, np.float32)
+    result = data.astype(dtype)
     for axis in range(result.ndim):
         w = _tukey_window_1d(result.shape[axis], alpha, xp)
         shape = [1] * result.ndim
