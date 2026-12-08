@@ -355,8 +355,8 @@ def test_richardson_lucy_xp_noncirc_keeps_flat_image_flat(
     )
 
     assert get_device(result) == device
-    # The ratio's 1e-6 epsilon shrinks every pixel alike by about 1e-6 per
-    # iteration; unit exterior weights miss by more than 0.5 at the borders.
+    # The ratio's 1e-6 epsilon moves the fixed point of every pixel alike to
+    # 1 - 1e-6; unit exterior weights miss by more than 0.5 at the borders.
     np.testing.assert_allclose(asnumpy(result), image, rtol=0, atol=1e-5)
 
 
