@@ -565,7 +565,9 @@ def _normalize99_tile_gpu(
     (which preserves the channel axis, so the cv2 singleton re-add is dropped).
     The upstream ``norm3D=False, Lz>1`` branch has a typo (``x99`` assigned from
     ``x01_rsz``, forcing ``x99==x01`` → ``ZeroDivisionError``); fixed here so the
-    branch is usable.
+    branch is usable. Normalization runs on the ZYXC view before the input shape
+    is restored, so a ``(Y, X, C)`` image is normalized by its own per-pixel
+    bounds, and the input is left unmodified.
     """
     from ..scipy import ndimage as _ndimage
 
@@ -662,8 +664,7 @@ def _normalize99_tile_gpu(
         x99 = resize_gpu(x99_tiles_z.mean(axis=0), Ly=Ly, Lx=Lx, order=1)
 
     # Normalize in ZYXC order so each pixel uses its local bounds.
-    normalized = img.copy()
-    normalized -= x01
+    normalized = img - x01
     normalized /= x99 - x01
     return normalized.reshape(original_shape)
 
