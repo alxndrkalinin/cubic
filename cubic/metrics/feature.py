@@ -1,5 +1,7 @@
 """Calculate feature-based metrics for morphology comparison."""
 
+from collections.abc import Mapping
+
 import numpy as np
 
 from cubic.cuda import asnumpy, on_device_of, to_same_device
@@ -34,7 +36,7 @@ def filter_nan_features(
 def get_true_features(
     label_image_true: np.ndarray,
     features: list[str] | None = None,
-    feature_ranges: dict[str, tuple[float, float]] | None = None,
+    feature_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
     gt_feature_dict: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Extract or retrieve true features based on precomputed or provided label images.
@@ -95,7 +97,7 @@ def cosine_median(
     label_image_pred: np.ndarray,
     features: list[str],
     thresholds: list[float] | None = None,
-    feature_ranges: dict[str, tuple[float, float]] | None = None,
+    feature_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
     matches_per_threshold: dict[float, tuple[np.ndarray, np.ndarray]] | None = None,
     precomputed_gt_feature_df: dict[str, np.ndarray] | None = None,
     return_features: bool = False,
@@ -146,7 +148,7 @@ def morphology_correlations(
     features: list[str],
     thresholds: list[float],
     matches_per_threshold: dict[float, tuple[np.ndarray, np.ndarray]],
-    min_max_ranges: dict[str, tuple[float, float]] | None = None,
+    min_max_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
 ) -> dict[float, dict[str, float]]:
     """Calculate morphology correlations for matched masks using precomputed matches.
 
