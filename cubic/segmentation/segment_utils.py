@@ -3,6 +3,7 @@
 import inspect
 import warnings
 import itertools
+from types import ModuleType
 from collections.abc import Iterator, Sequence
 
 import numpy as np
@@ -13,12 +14,17 @@ try:
     from cucim.skimage import morphology as _cu_morphology
 except ImportError:  # cucim is an optional GPU-only dep
     _cu_morphology = None  # type: ignore[assignment]
+try:
+    from cucim.skimage.filters import rank as _cu_rank
+except ImportError:  # rank filters ship with cuCIM 26.10
+    _cu_rank = None  # type: ignore[assignment]
 
 from ..cuda import (
     GPU_INSTALL_HINT,
     asnumpy,
     to_device,
     get_device,
+    on_device_of,
     to_same_device,
 )
 from ..scipy import ndimage as _ndimage
@@ -58,7 +64,8 @@ def downscale_and_filter(
     filter_shape : str, optional
         Shape of the filter kernel: ``"square"`` (cube in 3D) uses
         ``scipy.ndimage.median_filter(size=filter_size)`` which supports
-        boundary modes; ``"circular"`` (ball in 3D) uses
+        boundary modes, or cuCIM rank median for the GPU inputs listed in
+        the Notes; ``"circular"`` (ball in 3D) uses
         ``skimage.filters.median`` with a shaped footprint.
     filter_mode : str, optional
         Boundary mode for the median filter, by default ``"nearest"``.
@@ -69,6 +76,13 @@ def downscale_and_filter(
     -------
     np.ndarray
         Filtered and downsampled image.
+
+    Notes
+    -----
+    After downscaling, cuCIM rank median can filter 2D uint8 GPU images in
+    reflect mode with square footprints. Both image sides must be at least
+    256 pixels, and the filter width must be odd and at least 25 pixels. The
+    filter radius must fit within the shorter image side.
 
     """
     if filter_shape not in ("square", "circular"):
@@ -91,6 +105,9 @@ def downscale_and_filter(
             )
 
     if filter_shape == "square":
+        filtered = _rank_median(image, filter_size, filter_mode)
+        if filtered is not None:
+            return filtered
         return _ndimage.median_filter(image, size=filter_size, mode=filter_mode)
 
     if image.ndim == 2:
@@ -101,6 +118,34 @@ def downscale_and_filter(
         raise ValueError("Image must be 2D or 3D.")
 
     return filters.median(image, footprint=footprint)
+
+
+def _rank_median(
+    image: np.ndarray, filter_size: int, filter_mode: str
+) -> np.ndarray | None:
+    """Square median through cuCIM rank median, or None where it does not apply.
+
+    Rank median's histogram backend is useful for large windows on 2D uint8
+    images and uses the same reflected edges as ``ndimage.median_filter``.
+    None is returned for other inputs and when cuCIM has no rank filters.
+    """
+    if not (
+        _cu_rank is not None
+        and filter_mode == "reflect"
+        and image.ndim == 2
+        and image.dtype == np.uint8
+        and min(image.shape) >= 256
+        and isinstance(filter_size, (int, np.integer))
+        and filter_size >= 25
+        and filter_size % 2 == 1
+        and filter_size // 2 <= min(image.shape)
+        and get_device(image) == "GPU"
+    ):
+        return None
+    with on_device_of(image):
+        footprint = np.ones_like(image, shape=(filter_size, filter_size), dtype=bool)
+        # The histogram backend raises instead of switching algorithms.
+        return _cu_rank.median(image, footprint, backend="histogram")
 
 
 def check_labeled_binary(image):
@@ -135,53 +180,50 @@ def check_labeled_binary(image):
         )
 
 
-# skimage 0.26 deprecated `min_size` / `area_threshold` on remove_small_objects
-# / remove_small_holes in favor of `max_size`. cucim 26.02 still uses the old
-# names. Detect once at import which kwarg the local skimage accepts; the
-# helpers below dispatch per device.
+# Detect the inclusive size keyword separately for each backend. Older
+# releases accept the exclusive cutoffs `min_size` and `area_threshold`.
 _SKIMAGE_USES_MAX_SIZE: bool = (
     "max_size" in inspect.signature(_sk_morphology.remove_small_objects).parameters
 )
+_CUCIM_USES_MAX_SIZE: bool = (
+    _cu_morphology is not None
+    and "max_size" in inspect.signature(_cu_morphology.remove_small_objects).parameters
+)
+
+
+def _size_filter(
+    image: np.ndarray, name: str, exclusive_keyword: str, cutoff: int
+) -> np.ndarray:
+    """Call ``morphology.<name>`` on the image's device with a size cutoff.
+
+    Sizes below ``cutoff`` are removed or filled. Backends with an inclusive
+    cutoff get ``max_size=max(1, cutoff) - 1``; older ones get ``cutoff``
+    under ``exclusive_keyword``.
+    """
+    backend: ModuleType
+    if get_device(image) == "GPU":
+        if _cu_morphology is None:
+            raise ImportError(
+                "cucim is required to process GPU arrays but is not installed; "
+                f"{GPU_INSTALL_HINT}, or move the input to CPU."
+            )
+        backend, inclusive = _cu_morphology, _CUCIM_USES_MAX_SIZE
+    else:
+        backend, inclusive = _sk_morphology, _SKIMAGE_USES_MAX_SIZE
+    kwargs = (
+        {"max_size": max(1, cutoff) - 1} if inclusive else {exclusive_keyword: cutoff}
+    )
+    return getattr(backend, name)(image, **kwargs)
 
 
 def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
-    """Remove objects smaller than ``min_size`` across skimage/cucim API drift.
-
-    skimage 0.26 ``max_size=N`` removes objects of size ≤ N; old ``min_size=N``
-    removed size < N. Pass ``max_size=min_size - 1`` to preserve the old
-    "keep size ≥ min_size" semantics. cucim still uses ``min_size``.
-    """
-    if get_device(label_img) == "GPU":
-        if _cu_morphology is None:
-            raise ImportError(
-                "cucim is required to process GPU arrays but is not installed; "
-                f"{GPU_INSTALL_HINT}, or move the input to CPU."
-            )
-        return _cu_morphology.remove_small_objects(label_img, min_size=min_size)
-    if _SKIMAGE_USES_MAX_SIZE:
-        return _sk_morphology.remove_small_objects(label_img, max_size=min_size - 1)  # type: ignore[call-arg]
-    return _sk_morphology.remove_small_objects(label_img, min_size=min_size)
+    """Remove objects smaller than ``min_size`` on either device."""
+    return _size_filter(label_img, "remove_small_objects", "min_size", min_size)
 
 
 def _remove_small_holes(mask: np.ndarray, area_threshold: int) -> np.ndarray:
-    """Fill holes smaller than ``area_threshold`` across skimage/cucim API drift.
-
-    skimage 0.26 ``max_size=N`` fills holes of area ≤ N; old ``area_threshold=N``
-    filled area < N. Pass ``max_size=area_threshold - 1`` to preserve the old
-    semantics, exactly as ``_remove_small_objects`` does — without the shift the
-    CPU and GPU branches disagree on holes of area exactly ``area_threshold``.
-    cucim still uses ``area_threshold``.
-    """
-    if get_device(mask) == "GPU":
-        if _cu_morphology is None:
-            raise ImportError(
-                "cucim is required to process GPU arrays but is not installed; "
-                f"{GPU_INSTALL_HINT}, or move the input to CPU."
-            )
-        return _cu_morphology.remove_small_holes(mask, area_threshold=area_threshold)
-    if _SKIMAGE_USES_MAX_SIZE:
-        return _sk_morphology.remove_small_holes(mask, max_size=area_threshold - 1)  # type: ignore[call-arg]
-    return _sk_morphology.remove_small_holes(mask, area_threshold=area_threshold)
+    """Fill holes smaller than ``area_threshold`` on either device."""
+    return _size_filter(mask, "remove_small_holes", "area_threshold", area_threshold)
 
 
 def cleanup_segmentation(

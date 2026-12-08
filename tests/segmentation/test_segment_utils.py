@@ -1,5 +1,7 @@
 """Tests for segmentation post-processing utilities."""
 
+import warnings
+
 import numpy as np
 import pytest
 from skimage import morphology as skmorph
@@ -7,6 +9,7 @@ from skimage.segmentation import watershed
 
 from cubic.cuda import ascupy, asnumpy, get_device
 from cubic.image_utils import distance_transform_edt
+from cubic.segmentation import segment_utils, remove_small_objects
 from cubic.segmentation.segment_utils import (
     find_objects,
     clear_xy_borders,
@@ -232,16 +235,98 @@ def test_filters_do_not_mutate_input() -> None:
 # --------------------------------------------------------------------------- #
 # cleanup_segmentation
 # --------------------------------------------------------------------------- #
+def _uses_max_size(use_gpu: bool) -> bool:
+    """Whether the backend for this device takes the inclusive ``max_size``."""
+    if use_gpu:
+        return segment_utils._CUCIM_USES_MAX_SIZE
+    return segment_utils._SKIMAGE_USES_MAX_SIZE
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize(
+    "min_size", [0, 1, pytest.param(np.uint16(0), id="uint16-zero")]
+)
+@pytest.mark.filterwarnings("ignore:Only one label was provided in the image")
+def test_remove_small_objects_zero_and_unit_cutoffs(
+    min_size: int, use_gpu: bool, gpu_available: bool
+) -> None:
+    """Preserve one-pixel labels and take the inclusive backend's zero shortcut."""
+    labels = np.array([[0, 1], [0, 0]], dtype=np.int32)
+    source = _to_device(labels, use_gpu, gpu_available)
+    uses_max_size = _uses_max_size(use_gpu)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "error" if uses_max_size else "ignore",
+            message="Only one label was provided to",
+        )
+        result = remove_small_objects(source, min_size=min_size)
+
+    assert get_device(result) == get_device(source)
+    assert result.dtype == labels.dtype
+    np.testing.assert_array_equal(asnumpy(result), labels)
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize(
+    "area_threshold", [0, 1, pytest.param(np.uint16(0), id="uint16-zero")]
+)
+def test_fill_holes_slicer_zero_and_unit_cutoffs(
+    area_threshold: int,
+    use_gpu: bool,
+    gpu_available: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep a one-pixel hole and pass zero to the inclusive backend."""
+    labels = np.ones((1, 3, 3), dtype=np.int32)
+    labels[0, 1, 1] = 0
+    source = _to_device(labels, use_gpu, gpu_available)
+    backend = segment_utils._cu_morphology if use_gpu else skmorph
+    uses_max_size = _uses_max_size(use_gpu)
+    remove_small_holes = backend.remove_small_holes
+    calls = []
+
+    def record_cutoff(mask: np.ndarray, **kwargs: int) -> np.ndarray:
+        calls.append(kwargs)
+        return remove_small_holes(mask, **kwargs)
+
+    monkeypatch.setattr(backend, "remove_small_holes", record_cutoff)
+    result = fill_holes_slicer(source, area_threshold=area_threshold, axes=(0,))
+
+    expected = {"max_size": 0} if uses_max_size else {"area_threshold": area_threshold}
+    assert calls == [expected]
+    assert get_device(result) == get_device(source)
+    assert result.dtype == labels.dtype
+    np.testing.assert_array_equal(asnumpy(result), labels)
+
+
+@pytest.mark.filterwarnings("error:Parameter `min_size` is deprecated:FutureWarning")
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_remove_small_objects_keeps_objects_at_cutoff(
+    use_gpu: bool, gpu_available: bool
+) -> None:
+    """Remove the three-pixel object and keep the four-pixel object."""
+    labels = np.zeros((8, 8), dtype=np.int32)
+    labels[1, 1:4] = 1
+    labels[4:6, 4:6] = 2
+    expected = labels.copy()
+    expected[1, 1:4] = 0
+
+    result = remove_small_objects(
+        _to_device(labels, use_gpu, gpu_available), min_size=4
+    )
+
+    assert get_device(result) == ("GPU" if use_gpu else "CPU")
+    np.testing.assert_array_equal(asnumpy(result), expected)
+
+
+@pytest.mark.filterwarnings(
+    "error:Parameter `area_threshold` is deprecated:FutureWarning"
+)
 @pytest.mark.parametrize("max_hole_size,filled", [(4, False), (5, True)])
 def test_cleanup_segmentation_hole_threshold_cpu_gpu_parity(
     max_hole_size: int, filled: bool, gpu_available: bool
 ) -> None:
-    """CPU and GPU agree on a hole of area exactly ``max_hole_size``.
-
-    skimage 0.26 ``max_size=N`` fills area ≤ N while cucim ``area_threshold=N``
-    fills area < N, so without the ``- 1`` shift the two devices returned
-    different label images for a 4-pixel hole at ``max_hole_size=4``.
-    """
+    """Fill a four-pixel hole only when the cutoff exceeds four."""
     label_img = np.ones((10, 10), dtype=np.int32)
     label_img[4:6, 4:6] = 0  # 4-pixel hole
 
