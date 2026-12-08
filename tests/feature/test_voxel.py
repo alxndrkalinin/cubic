@@ -138,6 +138,26 @@ def test_extract_features_with_gpu_percentile_ranges(
     np.testing.assert_array_equal(asnumpy(values), [[1], [0]])
 
 
+@pytest.mark.parametrize("properties", [None, ["area", "centroid"]])
+def test_regionprops_table_gpu_lists_present_labels_only(
+    properties: list[str] | None, gpu_available: bool
+) -> None:
+    """Labels absent below the maximum get no row on the GPU, as on the CPU."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    labels = np.zeros((20, 20), dtype=np.int32)
+    for i, label in enumerate([2, 4, 7, 9]):
+        labels[2 + 4 * i : 4 + 4 * i, 2 : 4 + i] = label
+
+    expected = voxel.regionprops_table(labels, properties=properties)
+    result = voxel.regionprops_table(ascupy(labels), properties=properties)
+
+    assert result.keys() == expected.keys()
+    np.testing.assert_array_equal(asnumpy(result["label"]), [2, 4, 7, 9])
+    for name, column in expected.items():
+        np.testing.assert_allclose(asnumpy(result[name]), column)
+
+
 def test_regionprops_table_default_properties() -> None:
     """``properties=None`` falls through to the regionprops_table default."""
     labels = np.array([[0, 1, 1], [2, 2, 0]], dtype=np.int32)

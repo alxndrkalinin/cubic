@@ -9,7 +9,7 @@ from collections.abc import Mapping
 import numpy as np
 import numpy.typing as npt
 
-from ..cuda import on_device_of, to_same_device
+from ..cuda import get_device, on_device_of, to_same_device
 from ..skimage import measure
 
 
@@ -70,13 +70,21 @@ def regionprops_table(
         # process worker, so it would scramble the output column order across
         # multiprocessing workers and misalign the pooled feature matrix.
         properties_kwarg["properties"] = list(dict.fromkeys([*properties, "label"]))
-    return measure.regionprops_table(
+    table = measure.regionprops_table(
         label_image,
         intensity_image,
         spacing=spacing_arg,
         extra_properties=extra_properties,
         **properties_kwarg,
     )
+    if get_device(label_image) == "GPU":  # type: ignore[arg-type]
+        # cuCIM returns a row for every label from 1 to the maximum, with zero
+        # area for labels absent from the image; skimage lists present labels
+        # only. Keep the rows of labels that occur.
+        present = np.bincount(label_image.ravel())[table["label"]] > 0  # type: ignore[union-attr]
+        if not bool(present.all()):
+            table = {name: column[present] for name, column in table.items()}
+    return table
 
 
 def extract_features(

@@ -130,6 +130,25 @@ def test_morphology_correlations_drops_missing_matches_by_pair() -> None:
     assert correlations[0.5]["area"] == pytest.approx(1.0)
 
 
+def test_morphology_correlations_gpu_skips_labels_absent_below_max(
+    gpu_available: bool,
+) -> None:
+    """A matched label missing from both GPU images contributes no pair."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    labels = _labels_3d()
+    labels[labels == 2] = 0
+    # Pair 3 with 4 so the remaining pairs do not correlate perfectly.
+    matches = {0.5: (np.array([1, 2, 3, 4, 5]), np.array([1, 2, 4, 3, 5]))}
+
+    expected = morphology_correlations(labels, labels, ["area"], [0.5], matches)
+    gpu_labels = ascupy(labels)
+    result = morphology_correlations(gpu_labels, gpu_labels, ["area"], [0.5], matches)
+
+    assert expected[0.5]["area"] < 1.0
+    assert result[0.5]["area"] == pytest.approx(expected[0.5]["area"])
+
+
 def test_morphology_correlations_unmatched_threshold_is_nan() -> None:
     """A threshold with no matches yields NaN for every expanded column."""
     labels = _labels_3d()
