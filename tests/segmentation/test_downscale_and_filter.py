@@ -32,15 +32,8 @@ def test_gpu_square_median_matches_scipy(
     if not gpu_available:
         pytest.skip("GPU not available")
     rank = pytest.importorskip("cucim.skimage.filters.rank")
-    rank_median = rank.median
-    rank_called = False
-
-    def track_rank_median(image: np.ndarray, footprint: np.ndarray) -> np.ndarray:
-        nonlocal rank_called
-        rank_called = True
-        return rank_median(image, footprint)
-
-    monkeypatch.setattr(rank, "median", track_rank_median)
+    rank_median = Mock(wraps=rank.median)
+    monkeypatch.setattr(rank, "median", rank_median)
     max_value = np.iinfo(dtype).max
     samples = np.random.default_rng(0).integers(
         0, max_value, (256, 600), dtype=dtype, endpoint=True
@@ -56,7 +49,7 @@ def test_gpu_square_median_matches_scipy(
         gpu_image, downscale_factor=1, filter_size=filter_size, filter_mode=mode
     )
 
-    assert rank_called is uses_rank
+    assert rank_median.called is uses_rank
     assert get_device(result) == "GPU"
     assert result.dtype == expected.dtype
     actual = asnumpy(result)
@@ -92,6 +85,12 @@ def test_rank_median_uses_image_device(monkeypatch: pytest.MonkeyPatch) -> None:
     np.testing.assert_array_equal(asnumpy(result), median_filter(image, size=25))
 
 
+def _fake_gpu_rank_import(monkeypatch: pytest.MonkeyPatch, import_rank: Mock) -> None:
+    """Treat host arrays as GPU arrays and route the rank import to a mock."""
+    monkeypatch.setattr(segment_utils, "get_device", lambda _: "GPU")
+    monkeypatch.setattr(segment_utils, "import_module", import_rank)
+
+
 @pytest.mark.parametrize(
     "shape,filter_size,uses_rank",
     [
@@ -112,11 +111,8 @@ def test_rank_histogram_eligibility(
     image = np.broadcast_to(np.uint8(0), shape)
     rank_median = Mock(return_value=image)
     ndimage_median = Mock(return_value=image)
-    monkeypatch.setattr(segment_utils, "get_device", lambda _: "GPU")
-    monkeypatch.setattr(
-        segment_utils,
-        "import_module",
-        Mock(return_value=SimpleNamespace(median=rank_median)),
+    _fake_gpu_rank_import(
+        monkeypatch, Mock(return_value=SimpleNamespace(median=rank_median))
     )
     # Intercept filtering so testing an oversized footprint is inexpensive.
     monkeypatch.setattr(segment_utils._ndimage, "median_filter", ndimage_median)
@@ -140,8 +136,7 @@ def test_missing_rank_uses_ndimage(
 ) -> None:
     """Fall back to a real ndimage filter when the optional rank import fails."""
     import_rank = Mock(side_effect=ModuleNotFoundError(name=module_name))
-    monkeypatch.setattr(segment_utils, "get_device", lambda _: "GPU")
-    monkeypatch.setattr(segment_utils, "import_module", import_rank)
+    _fake_gpu_rank_import(monkeypatch, import_rank)
     image = np.zeros((256, 256), dtype=np.uint8)
     image[32:84, 19:97] = 255
 
@@ -161,8 +156,7 @@ def test_rank_import_propagates_missing_dependency(
     """Propagate a missing dependency reported from inside the rank import."""
     missing_dependency = ModuleNotFoundError(name="unrelated_dependency")
     import_rank = Mock(side_effect=missing_dependency)
-    monkeypatch.setattr(segment_utils, "get_device", lambda _: "GPU")
-    monkeypatch.setattr(segment_utils, "import_module", import_rank)
+    _fake_gpu_rank_import(monkeypatch, import_rank)
     image = np.zeros((256, 256), dtype=np.uint8)
 
     with pytest.raises(ModuleNotFoundError) as exc_info:
