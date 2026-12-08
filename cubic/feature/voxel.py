@@ -4,9 +4,12 @@ Executing regionprops on GPU currently does not provide performance gains, see:
 https://github.com/rapidsai/cucim/issues/241
 """
 
+from collections.abc import Mapping
+
 import numpy as np
 import numpy.typing as npt
 
+from ..cuda import asnumpy, on_device_of, get_array_module
 from ..skimage import measure
 
 
@@ -79,7 +82,7 @@ def regionprops_table(
 def extract_features(
     label_image: npt.ArrayLike,
     features: list[str],
-    feature_ranges: dict[str, tuple[float, float]] | None = None,
+    feature_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Extract features from a label image using regionprops.
 
@@ -125,21 +128,20 @@ def extract_features(
 def norm_features_by_range(
     feature_values: npt.ArrayLike,
     features: list[str],
-    min_max_ranges: dict[str, tuple[float, float]],
+    min_max_ranges: Mapping[str, tuple[float, float] | np.ndarray],
 ) -> np.ndarray:
-    """Normalize feature values using min-max scaling."""
+    """Normalize features using explicit bounds or arrays of percentiles."""
+    # Percentile arrays can come from a table on a different device.
+    bounds = [min_max_ranges[feature] for feature in features]
+    bounds = [bound if isinstance(bound, tuple) else asnumpy(bound) for bound in bounds]
     # dtype=float is required: integer ranges would truncate the zero-range
     # epsilon below back to 0 and produce infinities.
-    mins = np.asarray([min_max_ranges[feature][0] for feature in features], dtype=float)
-    ranges = np.asarray(
-        [
-            min_max_ranges[feature][1] - min_max_ranges[feature][0]
-            for feature in features
-        ],
-        dtype=float,
-    )
-    ranges[ranges == 0] = np.finfo(np.float32).eps
-    return (feature_values - mins) / ranges
+    xp = get_array_module(feature_values)  # type: ignore[arg-type]
+    with on_device_of(feature_values):
+        mins = xp.asarray([bound[0] for bound in bounds], dtype=float)
+        ranges = xp.asarray([bound[1] - bound[0] for bound in bounds], dtype=float)
+        ranges[ranges == 0] = np.finfo(np.float32).eps
+        return (feature_values - mins) / ranges
 
 
 def calculate_feature_percentiles(

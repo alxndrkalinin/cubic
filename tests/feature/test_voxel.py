@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from cubic.cuda import ascupy, asnumpy, get_device
 from cubic.feature import voxel
 
 
@@ -91,6 +92,44 @@ def test_norm_features_by_range_integer_zero_range() -> None:
     np.testing.assert_allclose(
         out, voxel.norm_features_by_range([[5.0]], ["a"], {"a": (0.0, 0.0)})
     )
+
+
+def test_extract_features_normalizes_on_gpu(gpu_available: bool) -> None:
+    """Host range bounds normalize a device-resident feature matrix."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    labels = np.array([[0, 1, 1], [2, 0, 0]], dtype=np.int32)
+    gpu_labels, values, names = voxel.extract_features(
+        ascupy(labels),
+        ["area", "centroid"],
+        {"area": (1, 2), "centroid-0": (0, 1), "centroid-1": (0, 3)},
+    )
+
+    assert get_device(values) == "GPU"
+    assert names == ["area", "centroid-0", "centroid-1"]
+    np.testing.assert_array_equal(asnumpy(gpu_labels), [1, 2])
+    np.testing.assert_allclose(asnumpy(values), [[1, 0, 0.5], [0, 1, 0]])
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_extract_features_with_gpu_percentile_ranges(
+    use_gpu: bool, gpu_available: bool
+) -> None:
+    """Bounds computed from a GPU table also normalize host features."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    labels = np.array([[0, 1, 1], [2, 0, 0]], dtype=np.int32)
+    table = voxel.regionprops_table(ascupy(labels), properties=["area"])
+    bounds = voxel.calculate_feature_percentiles(
+        table, percentiles=(0.0, 1.0), features_include=["area"]
+    )
+    assert get_device(bounds["area"]) == "GPU"
+    np.testing.assert_array_equal(asnumpy(bounds["area"]), [1, 2])
+
+    target = ascupy(labels) if use_gpu else labels
+    _, values, _ = voxel.extract_features(target, ["area"], bounds)
+    assert get_device(values) == get_device(target)
+    np.testing.assert_array_equal(asnumpy(values), [[1], [0]])
 
 
 def test_regionprops_table_default_properties() -> None:
