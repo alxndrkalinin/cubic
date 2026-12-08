@@ -3,6 +3,7 @@
 import inspect
 import warnings
 import itertools
+from types import ModuleType
 from importlib import import_module
 from collections.abc import Iterator, Sequence
 
@@ -190,50 +191,39 @@ _CUCIM_USES_MAX_SIZE: bool = (
 )
 
 
-def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
-    """Remove objects smaller than ``min_size`` on either device.
+def _size_filter(
+    image: np.ndarray, name: str, exclusive_keyword: str, cutoff: int
+) -> np.ndarray:
+    """Call ``morphology.<name>`` on the image's device with a size cutoff.
 
-    Backends with an inclusive cutoff use ``max_size=max(1, min_size) - 1``.
+    Sizes below ``cutoff`` are removed or filled. Backends with an inclusive
+    cutoff get ``max_size=max(1, cutoff) - 1``; older ones get ``cutoff``
+    under ``exclusive_keyword``.
     """
-    if get_device(label_img) == "GPU":
+    backend: ModuleType
+    if get_device(image) == "GPU":
         if _cu_morphology is None:
             raise ImportError(
                 "cucim is required to process GPU arrays but is not installed; "
                 f"{GPU_INSTALL_HINT}, or move the input to CPU."
             )
-        if _CUCIM_USES_MAX_SIZE:
-            return _cu_morphology.remove_small_objects(
-                label_img, max_size=max(1, min_size) - 1
-            )
-        return _cu_morphology.remove_small_objects(label_img, min_size=min_size)
-    if _SKIMAGE_USES_MAX_SIZE:
-        return _sk_morphology.remove_small_objects(  # type: ignore[call-arg]
-            label_img, max_size=max(1, min_size) - 1
-        )
-    return _sk_morphology.remove_small_objects(label_img, min_size=min_size)
+        backend, inclusive = _cu_morphology, _CUCIM_USES_MAX_SIZE
+    else:
+        backend, inclusive = _sk_morphology, _SKIMAGE_USES_MAX_SIZE
+    kwargs = (
+        {"max_size": max(1, cutoff) - 1} if inclusive else {exclusive_keyword: cutoff}
+    )
+    return getattr(backend, name)(image, **kwargs)
+
+
+def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
+    """Remove objects smaller than ``min_size`` on either device."""
+    return _size_filter(label_img, "remove_small_objects", "min_size", min_size)
 
 
 def _remove_small_holes(mask: np.ndarray, area_threshold: int) -> np.ndarray:
-    """Fill holes smaller than ``area_threshold`` on either device.
-
-    Backends with an inclusive cutoff use ``max_size=max(1, area_threshold) - 1``.
-    """
-    if get_device(mask) == "GPU":
-        if _cu_morphology is None:
-            raise ImportError(
-                "cucim is required to process GPU arrays but is not installed; "
-                f"{GPU_INSTALL_HINT}, or move the input to CPU."
-            )
-        if _CUCIM_USES_MAX_SIZE:
-            return _cu_morphology.remove_small_holes(
-                mask, max_size=max(1, area_threshold) - 1
-            )
-        return _cu_morphology.remove_small_holes(mask, area_threshold=area_threshold)
-    if _SKIMAGE_USES_MAX_SIZE:
-        return _sk_morphology.remove_small_holes(  # type: ignore[call-arg]
-            mask, max_size=max(1, area_threshold) - 1
-        )
-    return _sk_morphology.remove_small_holes(mask, area_threshold=area_threshold)
+    """Fill holes smaller than ``area_threshold`` on either device."""
+    return _size_filter(mask, "remove_small_holes", "area_threshold", area_threshold)
 
 
 def cleanup_segmentation(

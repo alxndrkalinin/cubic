@@ -235,6 +235,13 @@ def test_filters_do_not_mutate_input() -> None:
 # --------------------------------------------------------------------------- #
 # cleanup_segmentation
 # --------------------------------------------------------------------------- #
+def _uses_max_size(use_gpu: bool) -> bool:
+    """Whether the backend for this device takes the inclusive ``max_size``."""
+    if use_gpu:
+        return segment_utils._CUCIM_USES_MAX_SIZE
+    return segment_utils._SKIMAGE_USES_MAX_SIZE
+
+
 @pytest.mark.parametrize("use_gpu", [False, True])
 @pytest.mark.parametrize(
     "min_size", [0, 1, pytest.param(np.uint16(0), id="uint16-zero")]
@@ -246,11 +253,7 @@ def test_remove_small_objects_zero_and_unit_cutoffs(
     """Preserve one-pixel labels and take the inclusive backend's zero shortcut."""
     labels = np.array([[0, 1], [0, 0]], dtype=np.int32)
     source = _to_device(labels, use_gpu, gpu_available)
-    uses_max_size = (
-        segment_utils._CUCIM_USES_MAX_SIZE
-        if use_gpu
-        else segment_utils._SKIMAGE_USES_MAX_SIZE
-    )
+    uses_max_size = _uses_max_size(use_gpu)
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "error" if uses_max_size else "ignore",
@@ -278,11 +281,7 @@ def test_fill_holes_slicer_zero_and_unit_cutoffs(
     labels[0, 1, 1] = 0
     source = _to_device(labels, use_gpu, gpu_available)
     backend = segment_utils._cu_morphology if use_gpu else skmorph
-    uses_max_size = (
-        segment_utils._CUCIM_USES_MAX_SIZE
-        if use_gpu
-        else segment_utils._SKIMAGE_USES_MAX_SIZE
-    )
+    uses_max_size = _uses_max_size(use_gpu)
     remove_small_holes = backend.remove_small_holes
     calls = []
 
