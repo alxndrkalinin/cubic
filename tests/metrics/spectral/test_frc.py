@@ -119,6 +119,15 @@ def _gpu_available() -> bool:
     return _gpu_available._cached  # type: ignore[attr-defined]
 
 
+def _mixed_pair(
+    image1: np.ndarray, image2: np.ndarray, first_on_gpu: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the pair with one image moved to the GPU."""
+    if first_on_gpu:
+        return ascupy(image1), image2
+    return image1, ascupy(image2)
+
+
 @pytest.mark.parametrize("backend", ["mask", "hist"])
 @pytest.mark.parametrize("first_on_gpu", [False, True])
 def test_two_image_frc_with_mixed_devices(
@@ -132,9 +141,7 @@ def test_two_image_frc_with_mixed_devices(
     image2 = image1 + rng.normal(size=image1.shape)
     expected = calculate_frc(image1, image2, backend=backend, zero_padding=False)
 
-    first, second = (
-        (ascupy(image1), image2) if first_on_gpu else (image1, ascupy(image2))
-    )
+    first, second = _mixed_pair(image1, image2, first_on_gpu)
     result = calculate_frc(first, second, backend=backend, zero_padding=False)
 
     assert expected.correlation["correlation"].size
@@ -157,9 +164,7 @@ def test_two_image_sectioned_fsc_with_mixed_devices(
     rng = np.random.default_rng(42)
     image1 = rng.normal(size=(12, 16, 20))
     image2 = image1 + rng.normal(size=image1.shape)
-    first, second = (
-        (ascupy(image1), image2) if first_on_gpu else (image1, ascupy(image2))
-    )
+    first, second = _mixed_pair(image1, image2, first_on_gpu)
 
     if backend == "mask":
         expected = dict(calculate_sectioned_fsc(image1, image2, angle_delta=30))
