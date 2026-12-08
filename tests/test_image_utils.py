@@ -211,6 +211,12 @@ def test_img_mse_integer_pixels(
     assert float(img_mse(b, a)) == expected
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.uint8, np.int64])
+def test_img_mse_zero_dimensional(dtype: type) -> None:
+    """Scalar-shaped images give the squared difference of their values."""
+    assert float(img_mse(np.array(3, dtype=dtype), np.array(1, dtype=dtype))) == 4.0
+
+
 def test_random_crop_and_block_coords_accept_2d() -> None:
     """2D input uses the trailing two axes (``shape[1:]`` used to unpack-fail)."""
     assert random_crop(np.zeros((10, 10)), 4).shape == (4, 4)

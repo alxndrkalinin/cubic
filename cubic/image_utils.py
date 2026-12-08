@@ -224,8 +224,7 @@ def img_mse(
         )
     else:
         difference = a - b
-    # Every branch above allocates ``difference``, so square it in place.
-    return np.square(difference, out=difference).mean()
+    return np.square(difference).mean()
 
 
 def pad_image(
