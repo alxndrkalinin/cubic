@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from cubic.cuda import asnumpy, to_same_device
+from cubic.cuda import asnumpy, on_device_of, to_same_device
 from cubic.feature.voxel import extract_features, norm_features_by_range
 from cubic.metrics.average_precision import compute_matches
 
@@ -153,6 +153,8 @@ def morphology_correlations(
     The returned dicts are keyed by the *expanded* feature column names, since
     ``extract_features`` splits vector properties into one column each (3D
     ``"centroid"`` becomes ``"centroid-0"``, ``"centroid-1"``, ``"centroid-2"``).
+    Matches are paired positionally. A pair contributes only if both labels
+    occur in their respective images.
     """
     true_labels, true_features, feature_names = extract_features(
         label_image_true, features, min_max_ranges
@@ -166,24 +168,47 @@ def morphology_correlations(
             f"{feature_names} vs {pred_feature_names}"
         )
 
+    true_labels = to_same_device(true_labels, pred_labels)
+    true_features = to_same_device(true_features, pred_features)
     correlations: dict[float, dict[str, float]] = {}
-    for th in thresholds:
-        true_ind, pred_ind = matches_per_threshold[th]
-        true_indices = np.isin(true_labels, true_ind)
-        pred_indices = np.isin(pred_labels, pred_ind)
-        filtered_true_feats = true_features[true_indices]
-        filtered_pred_feats = pred_features[pred_indices]
-        # An all-False mask selects zero rows, so the row-count check below
-        # already covers the empty case — no separate .any() guard needed.
-        if (
-            filtered_true_feats.shape[0] > 1
-            and filtered_true_feats.shape == filtered_pred_feats.shape
-        ):
-            correlations[th] = _calculate_correlations(
-                filtered_true_feats, filtered_pred_feats, feature_names
+    with on_device_of(pred_features):
+        true_order = np.argsort(true_labels)
+        pred_order = np.argsort(pred_labels)
+        sorted_true = true_labels[true_order]
+        sorted_pred = pred_labels[pred_order]
+        for th in thresholds:
+            true_ids, pred_ids = matches_per_threshold[th]
+            if (
+                true_ids.size < 2
+                or true_ids.size != pred_ids.size
+                or not sorted_true.size
+                or not sorted_pred.size
+            ):
+                correlations[th] = _nan_dict(feature_names)
+                continue
+
+            true_ids = to_same_device(true_ids.ravel(), sorted_true)
+            pred_ids = to_same_device(pred_ids.ravel(), sorted_pred)
+            # Cap insertion indices so IDs beyond the last label can be
+            # rejected by the same equality check as other absent IDs.
+            true_rows = np.minimum(
+                np.searchsorted(sorted_true, true_ids), sorted_true.size - 1
             )
-        else:
-            correlations[th] = _nan_dict(feature_names)
+            pred_rows = np.minimum(
+                np.searchsorted(sorted_pred, pred_ids), sorted_pred.size - 1
+            )
+            valid_pairs = (sorted_true[true_rows] == true_ids) & (
+                sorted_pred[pred_rows] == pred_ids
+            )
+            true_rows = true_rows[valid_pairs]
+            if true_rows.size > 1:
+                correlations[th] = _calculate_correlations(
+                    true_features[true_order[true_rows]],
+                    pred_features[pred_order[pred_rows[valid_pairs]]],
+                    feature_names,
+                )
+            else:
+                correlations[th] = _nan_dict(feature_names)
 
     return correlations
 

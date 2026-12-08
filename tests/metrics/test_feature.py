@@ -11,6 +11,7 @@ from cubic.metrics.feature import (
     _calculate_correlations,
     morphology_correlations,
 )
+from cubic.metrics.average_precision import compute_matches
 
 
 def _labels_3d() -> np.ndarray:
@@ -87,6 +88,46 @@ def test_morphology_correlations_keys_and_values_match_columns() -> None:
     for column, name in enumerate(names):
         expected = np.corrcoef(true_feats[:, column], pred_feats[:, column])[0, 1]
         assert correlations[name] == pytest.approx(expected), name
+
+
+@pytest.mark.parametrize(
+    "devices", [("CPU", "CPU"), ("GPU", "GPU"), ("CPU", "GPU"), ("GPU", "CPU")]
+)
+def test_morphology_correlations_follows_matched_pairs(
+    devices: tuple[str, str], gpu_available: bool
+) -> None:
+    """Renumbering identical objects preserves their matched feature values."""
+    if "GPU" in devices and not gpu_available:
+        pytest.skip("GPU not available")
+    labels_true = _labels_3d()
+    labels_pred = np.array([0, 5, 3, 1, 2, 4], dtype=np.int32)[labels_true]
+    if devices[0] == "GPU":
+        labels_true = ascupy(labels_true)
+    if devices[1] == "GPU":
+        labels_pred = ascupy(labels_pred)
+    thresholds = [0.5]
+    if devices[0] == devices[1]:
+        matches = compute_matches(labels_true, labels_pred, thresholds)
+    else:
+        matches = {0.5: (np.arange(1, 6), np.array([5, 3, 1, 2, 4]))}
+
+    correlations = morphology_correlations(
+        labels_true, labels_pred, ["area", "centroid"], thresholds, matches
+    )[0.5]
+
+    assert correlations == pytest.approx(
+        {"area": 1.0, "centroid-0": 1.0, "centroid-1": 1.0, "centroid-2": 1.0}
+    )
+
+
+def test_morphology_correlations_drops_missing_matches_by_pair() -> None:
+    """A missing endpoint excludes its entire pair from the correlation."""
+    labels = _labels_3d()
+    matches = {0.5: (np.array([1, 100, 3, 5]), np.array([1, 2, 100, 5]))}
+
+    correlations = morphology_correlations(labels, labels, ["area"], [0.5], matches)
+
+    assert correlations[0.5]["area"] == pytest.approx(1.0)
 
 
 def test_morphology_correlations_unmatched_threshold_is_nan() -> None:
