@@ -135,21 +135,21 @@ def check_labeled_binary(image):
         )
 
 
-# skimage 0.26 deprecated `min_size` / `area_threshold` on remove_small_objects
-# / remove_small_holes in favor of `max_size`. cucim 26.02 still uses the old
-# names. Detect once at import which kwarg the local skimage accepts; the
-# helpers below dispatch per device.
+# Detect the inclusive size keyword separately for each backend. Older
+# releases accept the exclusive cutoffs `min_size` and `area_threshold`.
 _SKIMAGE_USES_MAX_SIZE: bool = (
     "max_size" in inspect.signature(_sk_morphology.remove_small_objects).parameters
+)
+_CUCIM_USES_MAX_SIZE: bool = (
+    _cu_morphology is not None
+    and "max_size" in inspect.signature(_cu_morphology.remove_small_objects).parameters
 )
 
 
 def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
-    """Remove objects smaller than ``min_size`` across skimage/cucim API drift.
+    """Remove objects smaller than ``min_size`` on either device.
 
-    skimage 0.26 ``max_size=N`` removes objects of size ≤ N; old ``min_size=N``
-    removed size < N. Pass ``max_size=min_size - 1`` to preserve the old
-    "keep size ≥ min_size" semantics. cucim still uses ``min_size``.
+    Backends with an inclusive cutoff use ``max_size=min_size - 1``.
     """
     if get_device(label_img) == "GPU":
         if _cu_morphology is None:
@@ -157,6 +157,8 @@ def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
                 "cucim is required to process GPU arrays but is not installed; "
                 f"{GPU_INSTALL_HINT}, or move the input to CPU."
             )
+        if _CUCIM_USES_MAX_SIZE:
+            return _cu_morphology.remove_small_objects(label_img, max_size=min_size - 1)
         return _cu_morphology.remove_small_objects(label_img, min_size=min_size)
     if _SKIMAGE_USES_MAX_SIZE:
         return _sk_morphology.remove_small_objects(label_img, max_size=min_size - 1)  # type: ignore[call-arg]
@@ -164,13 +166,9 @@ def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
 
 
 def _remove_small_holes(mask: np.ndarray, area_threshold: int) -> np.ndarray:
-    """Fill holes smaller than ``area_threshold`` across skimage/cucim API drift.
+    """Fill holes smaller than ``area_threshold`` on either device.
 
-    skimage 0.26 ``max_size=N`` fills holes of area ≤ N; old ``area_threshold=N``
-    filled area < N. Pass ``max_size=area_threshold - 1`` to preserve the old
-    semantics, exactly as ``_remove_small_objects`` does — without the shift the
-    CPU and GPU branches disagree on holes of area exactly ``area_threshold``.
-    cucim still uses ``area_threshold``.
+    Backends with an inclusive cutoff use ``max_size=area_threshold - 1``.
     """
     if get_device(mask) == "GPU":
         if _cu_morphology is None:
@@ -178,6 +176,8 @@ def _remove_small_holes(mask: np.ndarray, area_threshold: int) -> np.ndarray:
                 "cucim is required to process GPU arrays but is not installed; "
                 f"{GPU_INSTALL_HINT}, or move the input to CPU."
             )
+        if _CUCIM_USES_MAX_SIZE:
+            return _cu_morphology.remove_small_holes(mask, max_size=area_threshold - 1)
         return _cu_morphology.remove_small_holes(mask, area_threshold=area_threshold)
     if _SKIMAGE_USES_MAX_SIZE:
         return _sk_morphology.remove_small_holes(mask, max_size=area_threshold - 1)  # type: ignore[call-arg]

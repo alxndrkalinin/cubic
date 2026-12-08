@@ -7,6 +7,7 @@ from skimage.segmentation import watershed
 
 from cubic.cuda import ascupy, asnumpy, get_device
 from cubic.image_utils import distance_transform_edt
+from cubic.segmentation import remove_small_objects
 from cubic.segmentation.segment_utils import (
     find_objects,
     clear_xy_borders,
@@ -232,16 +233,34 @@ def test_filters_do_not_mutate_input() -> None:
 # --------------------------------------------------------------------------- #
 # cleanup_segmentation
 # --------------------------------------------------------------------------- #
+@pytest.mark.filterwarnings("error:Parameter `min_size` is deprecated:FutureWarning")
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_remove_small_objects_keeps_objects_at_cutoff(
+    use_gpu: bool, gpu_available: bool
+) -> None:
+    """Remove the three-pixel object and keep the four-pixel object."""
+    labels = np.zeros((8, 8), dtype=np.int32)
+    labels[1, 1:4] = 1
+    labels[4:6, 4:6] = 2
+    expected = labels.copy()
+    expected[1, 1:4] = 0
+
+    result = remove_small_objects(
+        _to_device(labels, use_gpu, gpu_available), min_size=4
+    )
+
+    assert get_device(result) == ("GPU" if use_gpu else "CPU")
+    np.testing.assert_array_equal(asnumpy(result), expected)
+
+
+@pytest.mark.filterwarnings(
+    "error:Parameter `area_threshold` is deprecated:FutureWarning"
+)
 @pytest.mark.parametrize("max_hole_size,filled", [(4, False), (5, True)])
 def test_cleanup_segmentation_hole_threshold_cpu_gpu_parity(
     max_hole_size: int, filled: bool, gpu_available: bool
 ) -> None:
-    """CPU and GPU agree on a hole of area exactly ``max_hole_size``.
-
-    skimage 0.26 ``max_size=N`` fills area ≤ N while cucim ``area_threshold=N``
-    fills area < N, so without the ``- 1`` shift the two devices returned
-    different label images for a 4-pixel hole at ``max_hole_size=4``.
-    """
+    """Fill a four-pixel hole only when the cutoff exceeds four."""
     label_img = np.ones((10, 10), dtype=np.int32)
     label_img[4:6, 4:6] = 0  # 4-pixel hole
 
