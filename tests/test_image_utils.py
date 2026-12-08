@@ -4,8 +4,9 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy.signal.windows import tukey
 
-from cubic.cuda import ascupy, asnumpy
+from cubic.cuda import ascupy, asnumpy, get_device
 from cubic.scipy import ndimage
 from cubic.image_utils import (
     _SAMPLE_MAX_VALUES,
@@ -173,6 +174,52 @@ def test_img_mse_shape_mismatch_raises() -> None:
         img_mse(np.zeros((4, 4)), np.zeros((4, 5)))
 
 
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize("shape", [(), (2, 3)], ids=["scalar", "image"])
+@pytest.mark.parametrize(
+    "a_value, a_dtype, b_value, b_dtype",
+    [
+        (0, np.bool_, 1, np.bool_),
+        # Unsigned pixels must not wrap around when subtracted.
+        (0, np.uint8, 20, np.uint8),
+        (0, np.uint16, 65535, np.uint16),
+        # A cast before subtraction would collapse adjacent large values.
+        (2**64 - 1, np.uint64, 2**64 - 2, np.uint64),
+        # Mixed signed and unsigned codes, including negative pixels.
+        (2**63 - 1, np.int64, 2**63, np.uint64),
+        (2**63 - 1, np.int64, 2**63 - 2, np.uint64),
+        (-3, np.int64, 2, np.uint64),
+        (-(2**63), np.int64, 2**64 - 1, np.uint64),
+    ],
+)
+def test_img_mse_integer_pixels(
+    a_value: int,
+    a_dtype: type,
+    b_value: int,
+    b_dtype: type,
+    shape: tuple[int, ...],
+    use_gpu: bool,
+    gpu_available: bool,
+) -> None:
+    """Compute the exact squared difference of integer pixels in either order."""
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    a = np.full(shape, a_value, dtype=a_dtype)
+    b = np.full(shape, b_value, dtype=b_dtype)
+    if use_gpu:
+        a, b = ascupy(a), ascupy(b)
+    expected = float((a_value - b_value) ** 2)
+
+    assert float(img_mse(a, b)) == expected
+    assert float(img_mse(b, a)) == expected
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.uint8, np.int64])
+def test_img_mse_zero_dimensional(dtype: type) -> None:
+    """Scalar-shaped images give the squared difference of their values."""
+    assert float(img_mse(np.array(3, dtype=dtype), np.array(1, dtype=dtype))) == 4.0
+
+
 def test_random_crop_and_block_coords_accept_2d() -> None:
     """2D input uses the trailing two axes (``shape[1:]`` used to unpack-fail)."""
     assert random_crop(np.zeros((10, 10)), 4).shape == (4, 4)
@@ -195,8 +242,6 @@ def test_tukey_window_single_element_axis() -> None:
 
 def test_tukey_window_matches_scipy() -> None:
     """The 1D window still matches ``scipy.signal.windows.tukey``."""
-    from scipy.signal.windows import tukey
-
     from cubic.image_utils import _tukey_window_1d
 
     for n in (1, 2, 8, 17):
@@ -207,6 +252,27 @@ def test_tukey_window_matches_scipy() -> None:
                 atol=1e-6,
                 err_msg=f"n={n} alpha={alpha}",
             )
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.int32])
+def test_tukey_window_integer_images(
+    dtype: type, use_gpu: bool, gpu_available: bool
+) -> None:
+    """Apply a fractional taper without truncating integer image intensities."""
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    image = np.arange(1, 57, dtype=dtype).reshape(7, 8)
+    original = image.copy()
+    data = ascupy(image) if use_gpu else image
+    result = tukey_window(data, alpha=1)
+
+    assert get_device(result) == ("GPU" if use_gpu else "CPU")
+    assert np.issubdtype(result.dtype, np.floating)
+    np.testing.assert_allclose(
+        asnumpy(result), original * np.outer(tukey(7, 1), tukey(8, 1)), rtol=1e-6
+    )
+    np.testing.assert_array_equal(asnumpy(data), original)
 
 
 @pytest.mark.parametrize("use_gpu", [False, True])

@@ -188,6 +188,15 @@ def normalize_min_max(
     )
 
 
+def _uint64_distance(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Return ``|x - y|`` for integers whose larger operand is 8 bytes wide.
+
+    The larger minus the smaller always fits in uint64, and modular uint64
+    subtraction gives it exactly whatever the operands' signs.
+    """
+    return np.maximum(x, y).view(np.uint64) - np.minimum(x, y).view(np.uint64)
+
+
 def img_mse(
     a: np.ndarray,
     b: np.ndarray,
@@ -197,7 +206,24 @@ def img_mse(
         raise ValueError(
             f"Images must have the same shape, got {a.shape} and {b.shape}"
         )
-    return np.square(a - b).mean()
+    dtype = np.result_type(a.dtype, b.dtype)
+    if dtype.kind in "iu" and dtype.itemsize == 8:
+        # Subtract before casting to float so adjacent large integers stay
+        # distinct.
+        difference = _uint64_distance(a, b).astype(np.float64)
+    elif dtype.kind in "biu":
+        difference = np.subtract(a, b, dtype=np.float64)
+    elif a.dtype.kind in "iu" and b.dtype.kind in "iu":
+        # Mixed signed and unsigned integers may promote directly to float64.
+        # Keep differences between nonnegative pixels exact before that cast.
+        signed, unsigned = (a, b) if a.dtype.kind == "i" else (b, a)
+        distance = _uint64_distance(unsigned, signed.astype(np.uint64))
+        difference = np.where(
+            signed < 0, np.subtract(unsigned, signed, dtype=np.float64), distance
+        )
+    else:
+        difference = a - b
+    return np.square(difference).mean()
 
 
 def pad_image(
@@ -621,10 +647,14 @@ def tukey_window(data: np.ndarray, alpha: float = 0.1) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Windowed copy of *data*.
+        Windowed copy of *data*. Integer and boolean inputs yield
+        floating-point output.
     """
     xp = get_array_module(data)
-    result = data.copy()
+    dtype = data.dtype
+    if dtype.kind in "biu":
+        dtype = np.result_type(dtype, np.float32)
+    result = data.astype(dtype)
     for axis in range(result.ndim):
         w = _tukey_window_1d(result.shape[axis], alpha, xp)
         shape = [1] * result.ndim

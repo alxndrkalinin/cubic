@@ -1,8 +1,10 @@
 """Calculate feature-based metrics for morphology comparison."""
 
+from collections.abc import Mapping
+
 import numpy as np
 
-from cubic.cuda import asnumpy, to_same_device
+from cubic.cuda import asnumpy, on_device_of, to_same_device
 from cubic.feature.voxel import extract_features, norm_features_by_range
 from cubic.metrics.average_precision import compute_matches
 
@@ -34,7 +36,7 @@ def filter_nan_features(
 def get_true_features(
     label_image_true: np.ndarray,
     features: list[str] | None = None,
-    feature_ranges: dict[str, tuple[float, float]] | None = None,
+    feature_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
     gt_feature_dict: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Extract or retrieve true features based on precomputed or provided label images.
@@ -95,7 +97,7 @@ def cosine_median(
     label_image_pred: np.ndarray,
     features: list[str],
     thresholds: list[float] | None = None,
-    feature_ranges: dict[str, tuple[float, float]] | None = None,
+    feature_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
     matches_per_threshold: dict[float, tuple[np.ndarray, np.ndarray]] | None = None,
     precomputed_gt_feature_df: dict[str, np.ndarray] | None = None,
     return_features: bool = False,
@@ -146,13 +148,15 @@ def morphology_correlations(
     features: list[str],
     thresholds: list[float],
     matches_per_threshold: dict[float, tuple[np.ndarray, np.ndarray]],
-    min_max_ranges: dict[str, tuple[float, float]] | None = None,
+    min_max_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
 ) -> dict[float, dict[str, float]]:
     """Calculate morphology correlations for matched masks using precomputed matches.
 
     The returned dicts are keyed by the *expanded* feature column names, since
     ``extract_features`` splits vector properties into one column each (3D
     ``"centroid"`` becomes ``"centroid-0"``, ``"centroid-1"``, ``"centroid-2"``).
+    Matches are paired positionally. A pair contributes only if both labels
+    occur in their respective images.
     """
     true_labels, true_features, feature_names = extract_features(
         label_image_true, features, min_max_ranges
@@ -166,26 +170,54 @@ def morphology_correlations(
             f"{feature_names} vs {pred_feature_names}"
         )
 
+    true_labels = to_same_device(true_labels, pred_labels)
+    true_features = to_same_device(true_features, pred_features)
     correlations: dict[float, dict[str, float]] = {}
-    for th in thresholds:
-        true_ind, pred_ind = matches_per_threshold[th]
-        true_indices = np.isin(true_labels, true_ind)
-        pred_indices = np.isin(pred_labels, pred_ind)
-        filtered_true_feats = true_features[true_indices]
-        filtered_pred_feats = pred_features[pred_indices]
-        # An all-False mask selects zero rows, so the row-count check below
-        # already covers the empty case — no separate .any() guard needed.
-        if (
-            filtered_true_feats.shape[0] > 1
-            and filtered_true_feats.shape == filtered_pred_feats.shape
-        ):
-            correlations[th] = _calculate_correlations(
-                filtered_true_feats, filtered_pred_feats, feature_names
-            )
-        else:
-            correlations[th] = _nan_dict(feature_names)
+    with on_device_of(pred_features):
+        true_order = np.argsort(true_labels)
+        pred_order = np.argsort(pred_labels)
+        sorted_true = true_labels[true_order]
+        sorted_pred = pred_labels[pred_order]
+        for th in thresholds:
+            true_ids, pred_ids = matches_per_threshold[th]
+            # Matches may be lists or arrays on either device.
+            true_ids = to_same_device(true_ids, sorted_true).ravel()
+            pred_ids = to_same_device(pred_ids, sorted_pred).ravel()
+            if (
+                true_ids.size < 2
+                or true_ids.size != pred_ids.size
+                or not sorted_true.size
+                or not sorted_pred.size
+            ):
+                correlations[th] = _nan_dict(feature_names)
+                continue
+
+            true_rows, true_found = _label_rows(sorted_true, true_ids)
+            pred_rows, pred_found = _label_rows(sorted_pred, pred_ids)
+            valid_pairs = true_found & pred_found
+            true_rows = true_rows[valid_pairs]
+            if true_rows.size > 1:
+                correlations[th] = _calculate_correlations(
+                    true_features[true_order[true_rows]],
+                    pred_features[pred_order[pred_rows[valid_pairs]]],
+                    feature_names,
+                )
+            else:
+                correlations[th] = _nan_dict(feature_names)
 
     return correlations
+
+
+def _label_rows(
+    sorted_labels: np.ndarray, ids: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the rows of ``ids`` in ``sorted_labels`` and whether each occurs.
+
+    Insertion indices are capped so IDs beyond the last label are rejected by
+    the same equality check as other absent IDs.
+    """
+    rows = np.minimum(np.searchsorted(sorted_labels, ids), sorted_labels.size - 1)
+    return rows, sorted_labels[rows] == ids
 
 
 def _calculate_correlations(

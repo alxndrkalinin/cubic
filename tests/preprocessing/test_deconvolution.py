@@ -2,8 +2,10 @@
 
 import numpy as np
 import pytest
+from scipy.ndimage import correlate
 
-from cubic.cuda import asnumpy, to_device
+import cubic.preprocessing.deconvolution as deconvolution
+from cubic.cuda import asnumpy, to_device, get_device
 from cubic.image_utils import pad_image_to_shape
 from cubic.preprocessing.deconvolution import (
     decon_xpy,
@@ -257,6 +259,43 @@ def test_richardson_lucy_xp_mask_does_not_mutate_caller() -> None:
     assert np.array_equal(image, original)
 
 
+@pytest.mark.parametrize("device", ["CPU", "GPU"])
+def test_richardson_lucy_xp_noncirc_mask(device: str, gpu_available: bool) -> None:
+    """A centered mask supplies the sensitivity weights in the extended domain."""
+    if device == "GPU" and not gpu_available:
+        pytest.skip("GPU not available")
+    image = np.arange(1, 36, dtype=np.float64).reshape(5, 7)
+    psf = np.arange(1, 7, dtype=np.float64).reshape(2, 3) / 21
+    mask = np.ones_like(image, dtype=bool)
+    mask[0:2, 1:3] = False
+
+    # The extended shape is (6, 9), so the image starts at (1, 1).
+    interior = (slice(1, 6), slice(1, 8))
+    observed = np.zeros((6, 9))
+    observed[interior] = image * mask
+    weights = np.ones_like(observed)
+    weights[interior] = mask
+    initial = observed.mean()
+    # The first estimate is uniform and the PSF sums to one. Use spatial
+    # correlation to compute the first update independently of the FFT path.
+    sensitivity = correlate(weights, psf, mode="wrap")
+    sensitivity[sensitivity < 1e-6] = 1
+    update = initial * correlate(observed / (initial + 1e-6), psf, mode="wrap")
+    expected = np.where(mask, (update / sensitivity)[interior], image)
+
+    data = to_device(image, device)
+    result = richardson_lucy_xp(
+        data,
+        to_device(psf, device),
+        n_iter=1,
+        noncirc=True,
+        mask=to_device(mask, device),
+    )
+    assert get_device(result) == device
+    np.testing.assert_allclose(asnumpy(result), expected, rtol=1e-10, atol=1e-10)
+    np.testing.assert_array_equal(asnumpy(data), np.arange(1, 36).reshape(5, 7))
+
+
 # --- Shape validation --------------------------------------------------------
 
 
@@ -289,7 +328,42 @@ def test_richardson_lucy_xp_mask_shape_mismatch_raises() -> None:
         richardson_lucy_xp(image, psf, n_iter=1, mask=np.ones((4, 6, 6)))
 
 
-def test_decon_xpy_mask_with_pad_size_z() -> None:
+def test_richardson_lucy_xp_mask_device_mismatch_raises(gpu_available: bool) -> None:
+    """A GPU mask with a CPU image raises an explicit device error."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    image = np.ones((5, 6, 7), dtype=np.float32)
+    psf = np.full((3, 3, 3), 1 / 27, dtype=np.float32)
+    mask = to_device(np.ones(image.shape, dtype=bool), "GPU")
+
+    with pytest.raises(ValueError, match="All inputs must be on the same device"):
+        richardson_lucy_xp(image, psf, mask=mask, noncirc=True)
+
+
+def test_decon_xpy_mask_device_mismatch_raises_before_padding(
+    gpu_available: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a CPU mask for a GPU image before allocating padded arrays."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    image = to_device(np.ones((5, 6, 7), dtype=np.float32), "GPU")
+    psf = to_device(np.full((3, 3, 3), 1 / 27, dtype=np.float32), "GPU")
+    mask = np.ones(image.shape, dtype=bool)
+    original_pad_image = deconvolution.pad_image
+    padded: list[np.ndarray] = []
+
+    def record_padding(array: np.ndarray, pad_size: int, *, mode: str) -> np.ndarray:
+        padded.append(array)
+        return original_pad_image(array, pad_size, mode=mode)
+
+    monkeypatch.setattr(deconvolution, "pad_image", record_padding)
+    with pytest.raises(ValueError, match="All inputs must be on the same device"):
+        decon_xpy(image, psf, pad_size_z=2, mask=mask, noncirc=True)
+    assert not padded
+
+
+@pytest.mark.parametrize("noncirc", [False, True])
+def test_decon_xpy_mask_with_pad_size_z(noncirc: bool) -> None:
     """``mask`` is padded alongside the image, so pad_size_z > 0 works.
 
     The mask used to be forwarded unpadded, which broke broadcasting inside
@@ -301,16 +375,16 @@ def test_decon_xpy_mask_with_pad_size_z() -> None:
     mask = np.ones_like(image)
     mask[:, :2] = 0.0
 
-    out = decon_xpy(image, psf, n_iter=2, pad_size_z=2, mask=mask)
+    out = decon_xpy(image, psf, n_iter=2, pad_size_z=2, mask=mask, noncirc=noncirc)
     assert out.shape == image.shape
     assert np.all(np.isfinite(out))
     # Masked-out voxels are restored from the original image.
     assert np.allclose(out[:, :2], image[:, :2])
     # An all-ones mask reduces to the unmasked result.
     out_trivial = decon_xpy(
-        image, psf, n_iter=2, pad_size_z=2, mask=np.ones_like(image)
+        image, psf, n_iter=2, pad_size_z=2, mask=np.ones_like(image), noncirc=noncirc
     )
-    out_nomask = decon_xpy(image, psf, n_iter=2, pad_size_z=2)
+    out_nomask = decon_xpy(image, psf, n_iter=2, pad_size_z=2, noncirc=noncirc)
     assert np.allclose(out_trivial, out_nomask)
 
 
@@ -562,8 +636,6 @@ def test_richardson_lucy_xp_matched_cpu_gpu_parity(
     """The matched path matches between CPU and GPU (NumPy dispatch to CuPy)."""
     if not gpu_available:
         pytest.skip("GPU not available")
-    if noncirc and use_mask:
-        pytest.skip("noncirc with a mask is not a supported combination")
 
     rng = np.random.default_rng(11)
     image = rng.random((10, 16, 16)) + 0.25

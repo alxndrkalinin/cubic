@@ -145,13 +145,12 @@ def decon_xpy(
     used (see :func:`richardson_lucy_xp`). The back projector is not padded; it
     must stay PSF-shaped, so ``pad_psf`` must be ``False`` in that case.
 
-    ``mask`` is z-padded exactly like the image (``mode="reflect"``), since
-    :func:`richardson_lucy_xp` requires a mask of the image's shape. Reflecting
-    it keeps the mirrored border valid; zero-padding it instead would drive the
-    padded region to zero and place a hard edge at the boundary of the returned
-    crop, defeating the purpose of ``pad_size_z``.
+    ``mask`` must be on the same device as the image. Z-padding reflects both
+    arrays to preserve the mask values for the reflected image samples.
     """
-    arrays = (image, psf) if backprojector is None else (image, psf, backprojector)
+    arrays = tuple(
+        array for array in (image, psf, backprojector, mask) if array is not None
+    )
     check_same_device(*arrays)
     if backprojector is not None and pad_psf:
         raise ValueError(

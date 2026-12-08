@@ -4,9 +4,14 @@ Executing regionprops on GPU currently does not provide performance gains, see:
 https://github.com/rapidsai/cucim/issues/241
 """
 
+from typing import cast
+from itertools import compress
+from collections.abc import Mapping
+
 import numpy as np
 import numpy.typing as npt
 
+from ..cuda import asnumpy, is_gpu_array, on_device_of, to_same_device
 from ..skimage import measure
 
 
@@ -67,19 +72,48 @@ def regionprops_table(
         # process worker, so it would scramble the output column order across
         # multiprocessing workers and misalign the pooled feature matrix.
         properties_kwarg["properties"] = list(dict.fromkeys([*properties, "label"]))
-    return measure.regionprops_table(
-        label_image,
-        intensity_image,
-        spacing=spacing_arg,
-        extra_properties=extra_properties,
-        **properties_kwarg,
-    )
+    gpu_labels = cast(np.ndarray, label_image) if is_gpu_array(label_image) else None
+    with on_device_of(label_image):
+        if (
+            gpu_labels is not None
+            and gpu_labels.dtype.kind == "i"
+            and gpu_labels.size
+            and int(gpu_labels.min()) < 0
+        ):
+            # Interpret negatives as background before cuCIM narrows labels to
+            # an unsigned dtype, where they could wrap onto a positive label.
+            gpu_labels = np.maximum(gpu_labels, 0)
+            label_image = gpu_labels
+        table = measure.regionprops_table(
+            label_image,
+            intensity_image,
+            spacing=spacing_arg,
+            extra_properties=extra_properties,
+            **properties_kwarg,
+        )
+        if gpu_labels is not None and table["label"].size:
+            # cuCIM includes a row for every label up to the maximum. Retain
+            # rows for labels present in the image and preserve column types.
+            present = np.bincount(gpu_labels.ravel())[table["label"]] > 0
+            if not bool(present.all()):
+                host_present = None
+                for name, column in table.items():
+                    if is_gpu_array(column):
+                        table[name] = column[present]
+                        continue
+                    if host_present is None:
+                        host_present = asnumpy(present)
+                    if isinstance(column, (list, tuple)):
+                        table[name] = type(column)(compress(column, host_present))
+                    else:
+                        table[name] = column[host_present]
+    return table
 
 
 def extract_features(
     label_image: npt.ArrayLike,
     features: list[str],
-    feature_ranges: dict[str, tuple[float, float]] | None = None,
+    feature_ranges: Mapping[str, tuple[float, float] | np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Extract features from a label image using regionprops.
 
@@ -125,21 +159,23 @@ def extract_features(
 def norm_features_by_range(
     feature_values: npt.ArrayLike,
     features: list[str],
-    min_max_ranges: dict[str, tuple[float, float]],
+    min_max_ranges: Mapping[str, tuple[float, float] | np.ndarray],
 ) -> np.ndarray:
-    """Normalize feature values using min-max scaling."""
-    # dtype=float is required: integer ranges would truncate the zero-range
-    # epsilon below back to 0 and produce infinities.
-    mins = np.asarray([min_max_ranges[feature][0] for feature in features], dtype=float)
-    ranges = np.asarray(
-        [
-            min_max_ranges[feature][1] - min_max_ranges[feature][0]
-            for feature in features
-        ],
-        dtype=float,
-    )
+    """Normalize features using explicit bounds or arrays of percentiles."""
+    # Bounds may be tuples or percentile arrays, of scalars on either device;
+    # float() reads each one on the host. The float dtype is required: integer
+    # ranges would truncate the zero-range epsilon below back to 0 and produce
+    # infinities.
+    bounds = np.array(
+        [[float(min_max_ranges[f][0]), float(min_max_ranges[f][1])] for f in features]
+    ).reshape(-1, 2)
+    mins = bounds[:, 0]
+    ranges = bounds[:, 1] - mins
     ranges[ranges == 0] = np.finfo(np.float32).eps
-    return (feature_values - mins) / ranges
+    with on_device_of(feature_values):
+        mins = to_same_device(mins, feature_values)  # type: ignore[arg-type]
+        ranges = to_same_device(ranges, feature_values)  # type: ignore[arg-type]
+        return (feature_values - mins) / ranges
 
 
 def calculate_feature_percentiles(
