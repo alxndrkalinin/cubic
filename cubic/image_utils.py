@@ -188,6 +188,16 @@ def normalize_min_max(
     )
 
 
+def _uint64_distance(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Return ``|x - y|`` for integers whose larger operand is 8 bytes wide.
+
+    The larger minus the smaller always fits in uint64, and modular uint64
+    subtraction gives it exactly whatever the operands' signs.
+    """
+    larger = np.maximum(x, y).view(np.uint64)
+    return np.subtract(larger, np.minimum(x, y).view(np.uint64), out=larger)
+
+
 def img_mse(
     a: np.ndarray,
     b: np.ndarray,
@@ -200,26 +210,22 @@ def img_mse(
     dtype = np.result_type(a.dtype, b.dtype)
     if dtype.kind in "iu" and dtype.itemsize == 8:
         # Subtract before casting to float so adjacent large integers stay
-        # distinct. The larger minus the smaller fits in uint64.
-        larger = np.maximum(a, b).astype(np.uint64, copy=False)
-        smaller = np.minimum(a, b).astype(np.uint64, copy=False)
-        difference = np.subtract(larger, smaller).astype(np.float64)
+        # distinct.
+        difference = _uint64_distance(a, b).astype(np.float64)
     elif dtype.kind in "biu":
         difference = np.subtract(a, b, dtype=np.float64)
     elif a.dtype.kind in "iu" and b.dtype.kind in "iu":
         # Mixed signed and unsigned integers may promote directly to float64.
         # Keep differences between nonnegative pixels exact before that cast.
         signed, unsigned = (a, b) if a.dtype.kind == "i" else (b, a)
-        unsigned_signed = signed.astype(np.uint64)
-        distance = np.subtract(
-            np.maximum(unsigned, unsigned_signed), np.minimum(unsigned, unsigned_signed)
-        )
+        distance = _uint64_distance(unsigned, signed.astype(np.uint64))
         difference = np.where(
             signed < 0, np.subtract(unsigned, signed, dtype=np.float64), distance
         )
     else:
         difference = a - b
-    return np.square(difference).mean()
+    # Every branch above allocates ``difference``, so square it in place.
+    return np.square(difference, out=difference).mean()
 
 
 def pad_image(
