@@ -259,15 +259,24 @@ def test_richardson_lucy_xp_mask_does_not_mutate_caller() -> None:
     assert np.array_equal(image, original)
 
 
+@pytest.mark.parametrize("use_mask", [False, True])
 @pytest.mark.parametrize("device", ["CPU", "GPU"])
-def test_richardson_lucy_xp_noncirc_mask(device: str, gpu_available: bool) -> None:
-    """A centered mask supplies the sensitivity weights in the extended domain."""
+def test_richardson_lucy_xp_noncirc_first_update(
+    device: str, use_mask: bool, gpu_available: bool
+) -> None:
+    """The first non-circulant update weights only observed pixels.
+
+    Without a mask every pixel of the image is observed; with one, a centered
+    mask supplies the weights inside the image. Pixels added around the image
+    in the extended domain have weight zero either way.
+    """
     if device == "GPU" and not gpu_available:
         pytest.skip("GPU not available")
     image = np.arange(1, 36, dtype=np.float64).reshape(5, 7)
     psf = np.arange(1, 7, dtype=np.float64).reshape(2, 3) / 21
     mask = np.ones_like(image, dtype=bool)
-    mask[0:2, 1:3] = False
+    if use_mask:
+        mask[0:2, 1:3] = False
 
     # The extended shape is (6, 9), so the image starts at (1, 1).
     interior = (slice(1, 6), slice(1, 8))
@@ -290,7 +299,7 @@ def test_richardson_lucy_xp_noncirc_mask(device: str, gpu_available: bool) -> No
         to_device(psf, device),
         n_iter=1,
         noncirc=True,
-        mask=to_device(mask, device),
+        mask=to_device(mask, device) if use_mask else None,
     )
     assert get_device(result) == device
     np.testing.assert_allclose(asnumpy(result), expected, rtol=1e-10, atol=1e-10)
