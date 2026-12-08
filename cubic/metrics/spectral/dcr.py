@@ -640,8 +640,9 @@ def _dcr_curve_3d_sectioned(
     r0 = {}
     all_peaks: dict[str, list[tuple[float, float]]] = {"xy": [], "z": []}
     all_curves: dict[str, list[np.ndarray]] = {"xy": [], "z": []}
-    # Sigma that produced each entry of all_peaks, so _refinement_ranges can
-    # look up neighbouring sigmas by peak index. d₀ is unfiltered → sigma 0.
+    # Sigma that produced each coarse entry of all_peaks, so _refinement_ranges
+    # can look up neighbouring sigmas by peak index; it reads them before the
+    # refined peaks are appended. d₀ is unfiltered → sigma 0.
     peak_sigmas: dict[str, list[float]] = {"xy": [0.0], "z": [0.0]}
     for sector_name in ["xy", "z"]:
         radii, d_curve, _ = d0_results[sector_name]
