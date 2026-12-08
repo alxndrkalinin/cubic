@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from scipy.ndimage import correlate
 
+import cubic.preprocessing.deconvolution as deconvolution
 from cubic.cuda import asnumpy, to_device, get_device
 from cubic.image_utils import pad_image_to_shape
 from cubic.preprocessing.deconvolution import (
@@ -325,6 +326,40 @@ def test_richardson_lucy_xp_mask_shape_mismatch_raises() -> None:
     psf = _gaussian_psf((3, 3, 3), sigmas=(1.0, 1.0, 1.0)).astype(np.float64)
     with pytest.raises(ValueError, match="must equal"):
         richardson_lucy_xp(image, psf, n_iter=1, mask=np.ones((4, 6, 6)))
+
+
+def test_richardson_lucy_xp_mask_device_mismatch_raises(gpu_available: bool) -> None:
+    """A GPU mask with a CPU image raises an explicit device error."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    image = np.ones((5, 6, 7), dtype=np.float32)
+    psf = np.full((3, 3, 3), 1 / 27, dtype=np.float32)
+    mask = to_device(np.ones(image.shape, dtype=bool), "GPU")
+
+    with pytest.raises(ValueError, match="All inputs must be on the same device"):
+        richardson_lucy_xp(image, psf, mask=mask, noncirc=True)
+
+
+def test_decon_xpy_mask_device_mismatch_raises_before_padding(
+    gpu_available: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a CPU mask for a GPU image before allocating padded arrays."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    image = to_device(np.ones((5, 6, 7), dtype=np.float32), "GPU")
+    psf = to_device(np.full((3, 3, 3), 1 / 27, dtype=np.float32), "GPU")
+    mask = np.ones(image.shape, dtype=bool)
+    original_pad_image = deconvolution.pad_image
+    padded: list[np.ndarray] = []
+
+    def record_padding(array: np.ndarray, pad_size: int, *, mode: str) -> np.ndarray:
+        padded.append(array)
+        return original_pad_image(array, pad_size, mode=mode)
+
+    monkeypatch.setattr(deconvolution, "pad_image", record_padding)
+    with pytest.raises(ValueError, match="All inputs must be on the same device"):
+        decon_xpy(image, psf, pad_size_z=2, mask=mask, noncirc=True)
+    assert not padded
 
 
 @pytest.mark.parametrize("noncirc", [False, True])

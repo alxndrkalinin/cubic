@@ -87,7 +87,7 @@ def richardson_lucy_xp(
     noncirc : bool, default=False
         Enable non-circulant edge handling (matched path only).
     mask : np.ndarray | None, default=None
-        Mask array (matched path only). Must have ``image``'s shape.
+        Mask array (matched path only). Must match the image's shape and device.
     observer_fn : Callable | None, default=None
         Function called after each iteration with ``(estimate, i)``.
     backprojector : np.ndarray | None, default=None
@@ -112,8 +112,8 @@ def richardson_lucy_xp(
     ------
     ValueError
         If ``psf`` (or ``backprojector``) does not fit inside ``image``, if
-        ``mask`` does not have ``image``'s shape, or if ``small_value`` is given
-        without a ``backprojector``.
+        ``mask`` differs from ``image`` in shape or device, or if ``small_value``
+        is given without a ``backprojector``.
 
     """
     if backprojector is not None:
@@ -131,7 +131,8 @@ def richardson_lucy_xp(
             "pass a backprojector or leave small_value as None."
         )
 
-    check_same_device(image, psf)
+    arrays = (image, psf) if mask is None else (image, psf, mask)
+    check_same_device(*arrays)
 
     image = util.img_as_float(image)
     psf = util.img_as_float(psf)
