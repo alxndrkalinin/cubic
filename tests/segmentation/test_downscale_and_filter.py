@@ -44,7 +44,7 @@ def test_gpu_square_median_matches_scipy(
     """Use rank median where its dtype and border handling match SciPy."""
     if not gpu_available:
         pytest.skip("GPU not available")
-    if segment_utils._cu_rank is None:
+    if uses_rank and segment_utils._cu_rank is None:
         pytest.skip("cuCIM rank filters not installed")
     rank_median = _track_rank(monkeypatch)
     max_value = np.iinfo(dtype).max
