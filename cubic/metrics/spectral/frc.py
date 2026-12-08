@@ -156,46 +156,45 @@ def preprocess_images(
         single_image and split_type == "binomial"
     )
 
-    if pre_subtract:
-        image1 = image1 - image1.mean()
-
-    # Apply padding to first image
-    if len(set(image1.shape)) > 1 and zero_padding:
-        image1 = pad_image_to_cube(image1, mode=pad_mode)
-
-    if image2 is None:
-        if split_type == "binomial":
-            image1, image2 = binomial_split(
-                image1,
-                p=0.5,
-                counts_mode=counts_mode,
-                gain=gain,
-                offset=offset,
-                readout_noise_rms=readout_noise_rms,
-                rng=rng,
-            )
-        else:
-            # Split single image using checkerboard pattern
-            image1, image2 = frc_checkerboard_split(
-                image1, reverse=reverse_split, disable_3d_sum=disable_3d_sum
-            )
-    else:
-        # Apply padding to second image
+    with on_device_of(image1):
         if pre_subtract:
-            image2 = image2 - image2.mean()
-        if len(set(image2.shape)) > 1 and zero_padding:
-            image2 = pad_image_to_cube(image2, mode=pad_mode)
+            image1 = image1 - image1.mean()
+
+        if len(set(image1.shape)) > 1 and zero_padding:
+            image1 = pad_image_to_cube(image1, mode=pad_mode)
+
+    # Process each input where it resides. The FFT step aligns the pair.
+    with on_device_of(image1 if image2 is None else image2):
+        if image2 is None:
+            if split_type == "binomial":
+                image1, image2 = binomial_split(
+                    image1,
+                    p=0.5,
+                    counts_mode=counts_mode,
+                    gain=gain,
+                    offset=offset,
+                    readout_noise_rms=readout_noise_rms,
+                    rng=rng,
+                )
+            else:
+                image1, image2 = frc_checkerboard_split(
+                    image1, reverse=reverse_split, disable_3d_sum=disable_3d_sum
+                )
+        else:
+            if pre_subtract:
+                image2 = image2 - image2.mean()
+            if len(set(image2.shape)) > 1 and zero_padding:
+                image2 = pad_image_to_cube(image2, mode=pad_mode)
 
     # Apply Hamming windowing to both images independently. Binomial halves
     # were not centered above (the split needed raw counts), so center them
     # here.
     if not disable_hamming:
-        if single_image and split_type == "binomial":
-            image1 = hamming_window(image1 - image1.mean())
-            image2 = hamming_window(image2 - image2.mean())
-        else:
-            image1 = hamming_window(image1)
-            image2 = hamming_window(image2)
+        center_halves = single_image and split_type == "binomial"
+        with on_device_of(image1):
+            image1 = hamming_window(image1 - image1.mean() if center_halves else image1)
+        with on_device_of(image2):
+            image2 = hamming_window(image2 - image2.mean() if center_halves else image2)
 
     return image1, image2
 
@@ -225,14 +224,15 @@ class FRC(object):
         c3 = np.zeros(radii.shape, dtype=np.float32)
         points = np.zeros(radii.shape, dtype=np.float32)
 
-        for ind_ring, idx in self.iterator:
-            subset1 = self.fft_image1[ind_ring]
-            subset2 = self.fft_image2[ind_ring]
-            c1[idx] = np.sum(subset1 * np.conjugate(subset2)).real
-            c2[idx] = np.sum(np.abs(subset1) ** 2)
-            c3[idx] = np.sum(np.abs(subset2) ** 2)
+        with on_device_of(self.fft_image1):
+            for ind_ring, idx in self.iterator:
+                subset1 = self.fft_image1[ind_ring]
+                subset2 = self.fft_image2[ind_ring]
+                c1[idx] = np.sum(subset1 * np.conjugate(subset2)).real
+                c2[idx] = np.sum(np.abs(subset1) ** 2)
+                c3[idx] = np.sum(np.abs(subset2) ** 2)
 
-            points[idx] = len(subset1)
+                points[idx] = len(subset1)
 
         # Normalize the frequency axis by the Nyquist the bins were built from
         # (edges[-1]), not by shape[0] // 2 or the last bin centre: both make
@@ -277,16 +277,18 @@ def _calculate_frc_core(
         edges, radii = radial_edges(shape, bin_delta, spacing=spacing)
         nbins = len(radii)
 
-        bin_id = radial_bin_id(
-            shape, to_same_device(edges, fft_image1), spacing=spacing
-        )
-        Sx2, Sy2, Sxy, N = reduce_frc_sums(fft_image1, fft_image2, bin_id, nbins)
-        frc = asnumpy(frc_from_sums(Sx2, Sy2, Sxy))
+        with on_device_of(fft_image1):
+            bin_id = radial_bin_id(
+                shape, to_same_device(edges, fft_image1), spacing=spacing
+            )
+            Sx2, Sy2, Sxy, N = reduce_frc_sums(fft_image1, fft_image2, bin_id, nbins)
+            frc = asnumpy(frc_from_sums(Sx2, Sy2, Sxy))
+            points = asnumpy(N.astype(np.float32))
 
         # Normalize the frequency axis by the Nyquist the bins were built from
         # (see FRC.execute).
         spatial_freq = radii.astype(np.float32) / float(edges[-1])
-        frc_data[0] = _frc_dataset(frc, spatial_freq, asnumpy(N.astype(np.float32)))
+        frc_data[0] = _frc_dataset(frc, spatial_freq, points)
     else:
         # Default mask/iterator backend
         iterator = FourierRingIterator(image1.shape, bin_delta, spacing=spacing)
@@ -801,16 +803,18 @@ class DirectionalFSC(object):
         c3 = np.zeros(shape, dtype=np.float32)
         points = np.zeros(shape, dtype=np.float32)
 
-        # iterate through the sphere and calculate initial values
-        for ind_ring, shell_idx, rotation_idx in self.iterator:
-            subset1 = self.fft_image1[ind_ring]
-            subset2 = self.fft_image2[ind_ring]
+        with on_device_of(self.fft_image1):
+            for ind_ring, shell_idx, rotation_idx in self.iterator:
+                subset1 = self.fft_image1[ind_ring]
+                subset2 = self.fft_image2[ind_ring]
 
-            c1[rotation_idx, shell_idx] = np.sum(subset1 * np.conjugate(subset2)).real
-            c2[rotation_idx, shell_idx] = np.sum(np.abs(subset1) ** 2)
-            c3[rotation_idx, shell_idx] = np.sum(np.abs(subset2) ** 2)
+                c1[rotation_idx, shell_idx] = np.sum(
+                    subset1 * np.conjugate(subset2)
+                ).real
+                c2[rotation_idx, shell_idx] = np.sum(np.abs(subset1) ** 2)
+                c3[rotation_idx, shell_idx] = np.sum(np.abs(subset2) ** 2)
 
-            points[rotation_idx, shell_idx] = len(subset1)
+                points[rotation_idx, shell_idx] = len(subset1)
 
         # calculate FRC for every orientation
         spatial_freq = asnumpy(radii.astype(np.float32) / freq_nyq)
@@ -974,20 +978,21 @@ def _calculate_fsc_sectioned_hist(
 
     # Get bin IDs
     shape3d = (shape[0], shape[1], shape[2])
-    radial_id, angle_id = sectioned_bin_id(
-        shape3d,
-        to_same_device(r_edges, image1),
-        to_same_device(angle_edges, image1),
-        spacing=spacing,
-        exclude_axis_angle=exclude_axis_angle,
-    )
+    with on_device_of(fft_image1):
+        radial_id, angle_id = sectioned_bin_id(
+            shape3d,
+            to_same_device(r_edges, fft_image1),
+            to_same_device(angle_edges, fft_image1),
+            spacing=spacing,
+            exclude_axis_angle=exclude_axis_angle,
+        )
 
-    # Compute per-bin sums
-    Sx2, Sy2, Sxy, N = reduce_frc_sums_sectioned(
-        fft_image1, fft_image2, radial_id, angle_id, n_radial, n_angle
-    )
+        Sx2, Sy2, Sxy, N = reduce_frc_sums_sectioned(
+            fft_image1, fft_image2, radial_id, angle_id, n_radial, n_angle
+        )
 
-    del fft_image1, fft_image2, radial_id, angle_id
+        del fft_image1, fft_image2, radial_id, angle_id
+        Sx2, Sy2, Sxy, N = asnumpy(Sx2), asnumpy(Sy2), asnumpy(Sxy), asnumpy(N)
 
     # Compute FSC for each angle
     results = {}
@@ -1010,15 +1015,11 @@ def _calculate_fsc_sectioned_hist(
             round(0.5 * (float(angle_edges[aid]) + float(angle_edges[aid + 1])))
         )
 
-        fsc = frc_from_sums(
-            asnumpy(Sx2[aid]),
-            asnumpy(Sy2[aid]),
-            asnumpy(Sxy[aid]),
-        )
+        fsc = frc_from_sums(Sx2[aid], Sy2[aid], Sxy[aid])
         # Bins with no points are dropped: at low frequencies an angular sector
         # may hold no data at all (DC is purely Z-like, for instance).
         results[output_angle] = _frc_dataset(
-            fsc, spatial_freq, asnumpy(N[aid].astype(np.float32))
+            fsc, spatial_freq, N[aid].astype(np.float32)
         )
 
     return results, max_freq
@@ -1071,24 +1072,26 @@ def _resample_isotropic_for_fsc(
     if target_z_size % 2 != 0:
         target_z_size -= 1  # Make even for checkerboard split
 
-    image1 = rescale_isotropic(
-        image1,
-        spacing_tuple,
-        downscale_xy=False,
-        order=resample_order,
-        preserve_range=True,
-        target_z_size=target_z_size,
-    ).astype(image1.dtype)
-
-    if image2 is not None:
-        image2 = rescale_isotropic(
-            image2,
+    with on_device_of(image1):
+        image1 = rescale_isotropic(
+            image1,
             spacing_tuple,
             downscale_xy=False,
             order=resample_order,
             preserve_range=True,
             target_z_size=target_z_size,
-        ).astype(image2.dtype)
+        ).astype(image1.dtype)
+
+    if image2 is not None:
+        with on_device_of(image2):
+            image2 = rescale_isotropic(
+                image2,
+                spacing_tuple,
+                downscale_xy=False,
+                order=resample_order,
+                preserve_range=True,
+                target_z_size=target_z_size,
+            ).astype(image2.dtype)
 
     # Crop to even dimensions (required for checkerboard split)
     even_shape = tuple(s - (s % 2) for s in image1.shape)
@@ -1118,15 +1121,16 @@ def _binomial_halves_resampled(
     Must run per repeat: every repeat needs its own draw, so the interpolation
     cannot be hoisted out of the loop and shared.
     """
-    half1, half2 = binomial_split(
-        image,
-        p=0.5,
-        counts_mode=counts_mode,
-        gain=gain,
-        offset=offset,
-        readout_noise_rms=readout_noise_rms,
-        rng=rng,
-    )
+    with on_device_of(image):
+        half1, half2 = binomial_split(
+            image,
+            p=0.5,
+            counts_mode=counts_mode,
+            gain=gain,
+            offset=offset,
+            readout_noise_rms=readout_noise_rms,
+            rng=rng,
+        )
     resampled1, resampled2, _, _ = _resample_isotropic_for_fsc(
         half1, half2, spacing_list, resample_order
     )

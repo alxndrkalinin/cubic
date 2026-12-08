@@ -2,7 +2,7 @@
 
 import warnings
 from typing import Any
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import numpy as np
 import pytest
@@ -29,7 +29,6 @@ from cubic.metrics.spectral.frc import (
     _fsc_extract_resolution,
     _apply_cutoff_correction,
     _warn_if_below_split_floor,
-    _calculate_fsc_sectioned_hist,
 )
 from cubic.metrics.spectral.radial import (
     _kmax_phys,
@@ -128,20 +127,33 @@ def _mixed_pair(
     return image1, ascupy(image2)
 
 
+@pytest.fixture(params=[0, 1], ids=["current-gpu", "non-current-gpu"])
+def frc_gpu(request: pytest.FixtureRequest) -> Iterator[Any]:
+    """Keep GPU 0 current while testing inputs on GPU 0 or GPU 1."""
+    manager = CUDAManager()
+    if manager.get_num_gpus() <= request.param:
+        pytest.skip(f"requires CUDA device {request.param}")
+    cp = manager.get_cp()
+    assert cp is not None
+    with cp.cuda.Device(0):
+        yield cp.cuda.Device(request.param)
+        assert cp.cuda.Device().id == 0
+
+
 @pytest.mark.parametrize("backend", ["mask", "hist"])
 @pytest.mark.parametrize("first_on_gpu", [False, True])
+@pytest.mark.filterwarnings("error:Conversion of an array with ndim:DeprecationWarning")
 def test_two_image_frc_with_mixed_devices(
-    backend: str, first_on_gpu: bool, gpu_available: bool
+    backend: str, first_on_gpu: bool, frc_gpu: Any
 ) -> None:
     """A mixed NumPy/CuPy pair gives the same curve as a NumPy pair."""
-    if not gpu_available:
-        pytest.skip("requires a CUDA GPU")
     rng = np.random.default_rng(42)
     image1 = rng.normal(size=(16, 20))
     image2 = image1 + rng.normal(size=image1.shape)
     expected = calculate_frc(image1, image2, backend=backend, zero_padding=False)
 
-    first, second = _mixed_pair(image1, image2, first_on_gpu)
+    with frc_gpu:
+        first, second = _mixed_pair(image1, image2, first_on_gpu)
     result = calculate_frc(first, second, backend=backend, zero_padding=False)
 
     assert expected.correlation["correlation"].size
@@ -155,23 +167,33 @@ def test_two_image_frc_with_mixed_devices(
 
 @pytest.mark.parametrize("backend", ["mask", "hist"])
 @pytest.mark.parametrize("first_on_gpu", [False, True])
+@pytest.mark.filterwarnings("error:Conversion of an array with ndim:DeprecationWarning")
 def test_two_image_sectioned_fsc_with_mixed_devices(
-    backend: str, first_on_gpu: bool, gpu_available: bool
+    backend: str, first_on_gpu: bool, frc_gpu: Any
 ) -> None:
     """Both sectioned FSC backends accept one NumPy and one CuPy volume."""
-    if not gpu_available:
-        pytest.skip("requires a CUDA GPU")
     rng = np.random.default_rng(42)
     image1 = rng.normal(size=(12, 16, 20))
     image2 = image1 + rng.normal(size=image1.shape)
-    first, second = _mixed_pair(image1, image2, first_on_gpu)
+    with frc_gpu:
+        first, second = _mixed_pair(image1, image2, first_on_gpu)
 
     if backend == "mask":
         expected = dict(calculate_sectioned_fsc(image1, image2, angle_delta=30))
         result = dict(calculate_sectioned_fsc(first, second, angle_delta=30))
     else:
-        expected, _ = _calculate_fsc_sectioned_hist(image1, image2, angle_delta=30)
-        result, _ = _calculate_fsc_sectioned_hist(first, second, angle_delta=30)
+        kwargs: dict[str, Any] = dict(
+            bin_delta=1,
+            angle_delta=30,
+            spacing_list=None,
+            exclude_axis_angle=0.0,
+            use_max_nyquist=False,
+            zero_padding=False,
+            pad_mode="constant",
+            average=False,
+        )
+        expected, _ = _fsc_hist_compute(image1, image2, **kwargs)
+        result, _ = _fsc_hist_compute(first, second, **kwargs)
 
     assert result.keys() == expected.keys()
     assert any(dataset.correlation["correlation"].size for dataset in expected.values())
@@ -182,6 +204,36 @@ def test_two_image_sectioned_fsc_with_mixed_devices(
             rtol=1e-5,
             atol=1e-6,
         )
+
+
+@pytest.mark.parametrize("split_type", ["checkerboard", "binomial"])
+def test_resampled_fsc_on_input_device(split_type: str, frc_gpu: Any) -> None:
+    """Resample paired images or split counts on the input GPU."""
+    rng = np.random.default_rng(0)
+    signal = ndimage.gaussian_filter(rng.normal(size=(40, 128, 128)), (1.5, 3.0, 3.0))
+    signal = (signal - signal.min()) / np.ptp(signal) * 300.0
+    settings: dict[str, Any] = dict(
+        spacing=[0.3, 0.1, 0.1],
+        bin_delta=2,
+        angle_delta=45,
+        axial_floor_factor=0.0,
+        resample_isotropic=True,
+        split_type=split_type,
+        rng=0,
+    )
+    with frc_gpu:
+        first = ascupy(rng.poisson(signal).astype(np.float32))
+        second = (
+            ascupy(rng.poisson(signal).astype(np.float32))
+            if split_type == "checkerboard"
+            else None
+        )
+        expected = fsc_resolution(first, second, **settings)
+
+    result = fsc_resolution(first, second, **settings)
+
+    assert np.isfinite(expected["xy"]) and np.isfinite(expected["z"])
+    assert result == pytest.approx(expected, rel=1e-5)
 
 
 def _middle_slice(volume: np.ndarray) -> np.ndarray:
