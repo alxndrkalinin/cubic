@@ -183,6 +183,39 @@ def test_building_blocks_run_on_cpu() -> None:
     assert isinstance(sharp, np.ndarray) and sharp.shape == x.shape
 
 
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize("multichannel", [False, True])
+def test_tile_normalization_preserves_2d_shape_and_input(
+    use_gpu: bool, multichannel: bool, gpu_available: bool
+) -> None:
+    """The 2D layout matches the same image with explicit Z and channel axes."""
+    from cubic.cuda import ascupy, asnumpy, get_device
+    from cubic.segmentation.cellpose_sam_gpu import _normalize99_tile_gpu
+
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    y, x = np.indices((32, 40), dtype=np.float32)
+    if multichannel:
+        image = np.stack((y + x / 40, 2 * y + x / 10), axis=-1)
+        expanded = image[None]
+    else:
+        image = y[:, :1]
+        expanded = image[None, ..., None]
+
+    source = ascupy(image) if use_gpu else image.copy()
+    reference = ascupy(expanded) if use_gpu else expanded.copy()
+    result = _normalize99_tile_gpu(source, blocksize=12, norm3D=True)
+    expected = _normalize99_tile_gpu(reference, blocksize=12, norm3D=True)
+
+    np.testing.assert_array_equal(asnumpy(source), image)
+    assert get_device(result) == ("GPU" if use_gpu else "CPU")
+    assert result.shape == image.shape
+    assert result.dtype == image.dtype
+    result_host = asnumpy(result)
+    assert np.isfinite(result_host).all()
+    np.testing.assert_allclose(result_host, asnumpy(expected).reshape(image.shape))
+
+
 def test_parity_2d_vs_stock(
     gpu_available: bool, cellpose_model: Callable[[str], Any]
 ) -> None:

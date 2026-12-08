@@ -570,8 +570,8 @@ def _normalize99_tile_gpu(
     from ..scipy import ndimage as _ndimage
 
     xp = get_array_module(img)
+    original_shape = img.shape
     is1c = img.ndim == 2 or (is3D and img.ndim == 3)
-    is3D = img.ndim > 3 or (is3D and img.ndim == 3)
     img = img[..., np.newaxis] if is1c else img
     img = img[np.newaxis, ...] if img.ndim == 3 else img
     Lz, Ly, Lx, nchan = img.shape
@@ -661,15 +661,11 @@ def _normalize99_tile_gpu(
         x01 = resize_gpu(x01_tiles_z.mean(axis=0), Ly=Ly, Lx=Lx, order=1)
         x99 = resize_gpu(x99_tiles_z.mean(axis=0), Ly=Ly, Lx=Lx, order=1)
 
-    if is1c:
-        img, x01, x99 = img.squeeze(), x01.squeeze(), x99.squeeze()
-    elif not is3D:
-        img, x01, x99 = img[0], x01[0], x99[0]
-
-    # normalize
-    img -= x01
-    img /= x99 - x01
-    return img
+    # Normalize in ZYXC order so each pixel uses its local bounds.
+    normalized = img.copy()
+    normalized -= x01
+    normalized /= x99 - x01
+    return normalized.reshape(original_shape)
 
 
 def _normalize_img_gpu_special(
