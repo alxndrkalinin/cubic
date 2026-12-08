@@ -189,17 +189,9 @@ def morphology_correlations(
 
             true_ids = to_same_device(true_ids.ravel(), sorted_true)
             pred_ids = to_same_device(pred_ids.ravel(), sorted_pred)
-            # Cap insertion indices so IDs beyond the last label can be
-            # rejected by the same equality check as other absent IDs.
-            true_rows = np.minimum(
-                np.searchsorted(sorted_true, true_ids), sorted_true.size - 1
-            )
-            pred_rows = np.minimum(
-                np.searchsorted(sorted_pred, pred_ids), sorted_pred.size - 1
-            )
-            valid_pairs = (sorted_true[true_rows] == true_ids) & (
-                sorted_pred[pred_rows] == pred_ids
-            )
+            true_rows, true_found = _label_rows(sorted_true, true_ids)
+            pred_rows, pred_found = _label_rows(sorted_pred, pred_ids)
+            valid_pairs = true_found & pred_found
             true_rows = true_rows[valid_pairs]
             if true_rows.size > 1:
                 correlations[th] = _calculate_correlations(
@@ -211,6 +203,18 @@ def morphology_correlations(
                 correlations[th] = _nan_dict(feature_names)
 
     return correlations
+
+
+def _label_rows(
+    sorted_labels: np.ndarray, ids: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the rows of ``ids`` in ``sorted_labels`` and whether each occurs.
+
+    Insertion indices are capped so IDs beyond the last label are rejected by
+    the same equality check as other absent IDs.
+    """
+    rows = np.minimum(np.searchsorted(sorted_labels, ids), sorted_labels.size - 1)
+    return rows, sorted_labels[rows] == ids
 
 
 def _calculate_correlations(
