@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from cubic.cuda import ascupy, asnumpy, get_device
+from cubic.cuda import CUDAManager, ascupy, asnumpy, get_device
 from cubic.feature import voxel
 
 
@@ -156,6 +156,96 @@ def test_regionprops_table_gpu_lists_present_labels_only(
     np.testing.assert_array_equal(asnumpy(result["label"]), [2, 4, 7, 9])
     for name, column in expected.items():
         np.testing.assert_allclose(asnumpy(result[name]), column)
+
+
+@pytest.mark.parametrize("device_id", [0, 1])
+def test_regionprops_table_gpu_filters_object_columns(
+    device_id: int, gpu_available: bool
+) -> None:
+    """Filter image, slice and custom property columns alongside GPU labels."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    cuda = CUDAManager()
+    if device_id >= cuda.get_num_gpus():
+        pytest.skip("needs two GPUs")
+    cp = cuda.get_cp()
+    assert cp is not None
+    labels = np.zeros((10, 9), dtype=np.int32)
+    labels[1:3, 2:5] = 2
+    labels[6:9, 4:6] = 4
+
+    def mask_orientation(regionmask: np.ndarray) -> str:
+        return "W" if regionmask.shape[1] > regionmask.shape[0] else "T"
+
+    properties = ["area", "slice", "image"]
+    expected = voxel.regionprops_table(
+        labels, properties=properties, extra_properties=(mask_orientation,)
+    )
+    with cp.cuda.Device(device_id):
+        labels_gpu = ascupy(labels)
+    with cp.cuda.Device(0):
+        result = voxel.regionprops_table(
+            labels_gpu, properties=properties, extra_properties=(mask_orientation,)
+        )
+        assert cp.cuda.Device().id == 0
+
+    assert result.keys() == expected.keys()
+    for name in ["label", "area"]:
+        assert result[name].device.id == device_id
+        np.testing.assert_array_equal(asnumpy(result[name]), expected[name])
+    for name in ["slice", "mask_orientation"]:
+        assert isinstance(result[name], np.ndarray)
+        np.testing.assert_array_equal(result[name], expected[name])
+    assert isinstance(result["image"], np.ndarray)
+    assert result["image"].shape == (2,)
+    for image, expected_image in zip(result["image"], expected["image"]):
+        assert image.device.id == device_id
+        np.testing.assert_array_equal(asnumpy(image), expected_image)
+
+
+def test_regionprops_table_gpu_filters_list_column(
+    monkeypatch: pytest.MonkeyPatch, gpu_available: bool
+) -> None:
+    """List columns can contain ragged GPU arrays that must stay on device."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+    labels = np.zeros((10, 9), dtype=np.int32)
+    labels[1:3, 2:5] = 2
+    labels[6:9, 4:6] = 4
+    backend = voxel.measure.regionprops_table
+
+    def list_images(
+        label_image: np.ndarray, intensity_image: np.ndarray | None, **kwargs
+    ) -> dict[str, np.ndarray | list]:
+        table = backend(label_image, intensity_image, **kwargs)
+        table["image"] = table["image"].tolist()
+        return table
+
+    monkeypatch.setattr(voxel.measure, "regionprops_table", list_images)
+    result = voxel.regionprops_table(ascupy(labels), properties=["image"])
+
+    np.testing.assert_array_equal(asnumpy(result["label"]), [2, 4])
+    assert isinstance(result["image"], list)
+    assert [image.shape for image in result["image"]] == [(2, 3), (3, 2)]
+    assert all(get_device(image) == "GPU" for image in result["image"])
+
+
+def test_regionprops_table_gpu_skips_counting_an_empty_table(
+    monkeypatch: pytest.MonkeyPatch, gpu_available: bool
+) -> None:
+    """An all-background image has no region rows to filter."""
+    if not gpu_available:
+        pytest.skip("GPU not available")
+
+    def unexpected_bincount(*args: object, **kwargs: object) -> None:
+        pytest.fail("Counting labels for an empty regionprops table")
+
+    monkeypatch.setattr(voxel.np, "bincount", unexpected_bincount)
+    result = voxel.regionprops_table(
+        ascupy(np.zeros((3, 5), dtype=np.int32)), properties=["area"]
+    )
+
+    assert result["label"].shape == result["area"].shape == (0,)
 
 
 def test_regionprops_table_default_properties() -> None:

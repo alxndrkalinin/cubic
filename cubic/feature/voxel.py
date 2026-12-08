@@ -4,12 +4,13 @@ Executing regionprops on GPU currently does not provide performance gains, see:
 https://github.com/rapidsai/cucim/issues/241
 """
 
+from itertools import compress
 from collections.abc import Mapping
 
 import numpy as np
 import numpy.typing as npt
 
-from ..cuda import get_device, on_device_of, to_same_device
+from ..cuda import asnumpy, is_gpu_array, on_device_of, to_same_device
 from ..skimage import measure
 
 
@@ -70,20 +71,30 @@ def regionprops_table(
         # process worker, so it would scramble the output column order across
         # multiprocessing workers and misalign the pooled feature matrix.
         properties_kwarg["properties"] = list(dict.fromkeys([*properties, "label"]))
-    table = measure.regionprops_table(
-        label_image,
-        intensity_image,
-        spacing=spacing_arg,
-        extra_properties=extra_properties,
-        **properties_kwarg,
-    )
-    if get_device(label_image) == "GPU":  # type: ignore[arg-type]
-        # cuCIM returns a row for every label from 1 to the maximum, with zero
-        # area for labels absent from the image; skimage lists present labels
-        # only. Keep the rows of labels that occur.
-        present = np.bincount(label_image.ravel())[table["label"]] > 0  # type: ignore[union-attr]
-        if not bool(present.all()):
-            table = {name: column[present] for name, column in table.items()}
+    with on_device_of(label_image):
+        table = measure.regionprops_table(
+            label_image,
+            intensity_image,
+            spacing=spacing_arg,
+            extra_properties=extra_properties,
+            **properties_kwarg,
+        )
+        if is_gpu_array(label_image) and table["label"].size:
+            # cuCIM includes a row for every label up to the maximum. Retain
+            # rows for labels present in the image and preserve column types.
+            present = np.bincount(label_image.ravel())[table["label"]] > 0  # type: ignore[union-attr]
+            if not bool(present.all()):
+                host_present = None
+                for name, column in table.items():
+                    if is_gpu_array(column):
+                        table[name] = column[present]
+                        continue
+                    if host_present is None:
+                        host_present = asnumpy(present)
+                    if isinstance(column, (list, tuple)):
+                        table[name] = type(column)(compress(column, host_present))
+                    else:
+                        table[name] = column[host_present]
     return table
 
 
