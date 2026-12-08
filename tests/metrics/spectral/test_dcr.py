@@ -497,6 +497,101 @@ def test_refinement_ranges_rejects_misaligned_sigmas() -> None:
         _refinement_ranges(peaks, np.array([1.0, 2.0]))
 
 
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_dcr_sectioned_refines_when_unfiltered_xy_is_the_only_peak(seed: int) -> None:
+    """The unfiltered curve can supply both anchors for the refined sigma range."""
+    from scipy.ndimage import gaussian_filter
+
+    rng = np.random.default_rng(seed)
+    volume = gaussian_filter(rng.normal(size=(16, 24, 32)).astype(np.float32), 1.5)
+    volume += 0.1 * rng.normal(size=volume.shape).astype(np.float32)
+    options = dict(num_radii=50, num_highpass=3, windowing=False)
+
+    xy = dcr_curve_3d_sectioned(volume, refine=False, **options)["xy"]
+    peaks = xy["peaks"]
+    assert peaks[0, 0] > 0 and peaks[0, 1] > np.max(peaks[1:, 1])
+    cutoff = float((peaks[0, 1] + np.max(peaks[1:, 1])) / 2)
+    gated = dcr_curve_3d_sectioned(
+        volume, min_amplitude=cutoff, refine=False, **options
+    )["xy"]
+    assert gated["peaks"][0, 0] > 0 and np.all(gated["peaks"][1:] == 0)
+
+    with np.errstate(divide="raise", invalid="raise"):
+        result = dcr_curve_3d_sectioned(volume, min_amplitude=cutoff, **options)["xy"]
+
+    assert np.isfinite(result["resolution"])
+    assert np.all(np.isfinite(result["curves"]))
+    assert len(result["curves"]) == len(result["peaks"]) == len(gated["curves"]) + 1
+    np.testing.assert_array_equal(result["curves"][-1], gated["curves"][1])
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_dcr_sectioned_refined_peak_respects_global_radius_limit(seed: int) -> None:
+    """A second frequency band near Nyquist stays outside the peak search."""
+    shape = (32, 32, 32)
+    axes = np.meshgrid(*(np.fft.fftfreq(n) for n in shape), indexing="ij", sparse=True)
+    radii = 2 * np.sqrt(sum(axis**2 for axis in axes))
+    weights = (radii < 0.70).astype(float) + 0.5 * ((radii >= 0.79) & (radii < 0.93))
+    spectrum = np.fft.fftn(np.random.default_rng(seed).normal(size=shape))
+    volume = np.fft.ifftn(spectrum * weights).real.astype(np.float32)
+    options = dict(num_radii=75, num_highpass=3, windowing=False)
+
+    coarse = dcr_curve_3d_sectioned(volume, refine=False, **options)
+    refined = dcr_curve_3d_sectioned(volume, **options)
+
+    for sector in ("xy", "z"):
+        assert 0 < coarse[sector]["peaks"][:, 0].max() < 0.70
+        assert len(refined[sector]["curves"]) > len(coarse[sector]["curves"])
+        assert 0 < refined[sector]["peaks"][:, 0].max() < 0.90
+
+
+def test_dcr_sectioned_refinement_retains_curves_and_searches_narrowed_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each refined peak is searched within its sector's bounds and has a curve."""
+    from cubic.metrics.spectral import dcr as dcr_mod
+
+    num_highpass = 3
+    expected_bounds: list[tuple[float, float]] = []
+    refined_bounds: list[tuple[float, float]] = []
+    real_peak_finder = dcr_mod._find_peak_in_curve
+
+    def record_ranges(*args, **kwargs):
+        ranges = _refinement_ranges(*args, **kwargs)
+        assert ranges is not None
+        expected_bounds.append(ranges[:2])
+        return ranges
+
+    def record_peak(radii, curve, r_min=0.0, r_max=0.9, **kwargs):
+        if expected_bounds:
+            refined_bounds.append((r_min, r_max))
+        return real_peak_finder(radii, curve, r_min=r_min, r_max=r_max, **kwargs)
+
+    monkeypatch.setattr(dcr_mod, "_refinement_ranges", record_ranges)
+    monkeypatch.setattr(dcr_mod, "_find_peak_in_curve", record_peak)
+    result = dcr_curve_3d_sectioned(
+        _band_limited_volume(shape=(32, 32, 32), sigma=4.0),
+        num_radii=50,
+        num_highpass=num_highpass,
+    )
+
+    assert len(expected_bounds) == 2
+    assert all(0 < low < high < 0.9 for low, high in expected_bounds)
+    assert refined_bounds == [
+        bounds for bounds in expected_bounds for _ in range(num_highpass)
+    ]
+    for sector, (low, high) in zip(("xy", "z"), expected_bounds):
+        data = result[sector]
+        curves = np.asarray(data["curves"])
+        assert len(curves) == len(data["peaks"]) == 2 * num_highpass + 2
+        assert curves.shape[1:] == data["radii"].shape
+        assert np.all(np.isfinite(curves))
+        for curve, peak in zip(curves[-num_highpass:], data["peaks"][-num_highpass:]):
+            np.testing.assert_array_equal(
+                peak, real_peak_finder(data["radii"], curve, r_min=low, r_max=high)
+            )
+
+
 def test_dcr_legacy_3d_forwards_refine(monkeypatch: pytest.MonkeyPatch) -> None:
     """``refine`` must reach the 2D curves in the slice-based 3D path.
 

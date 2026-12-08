@@ -25,6 +25,7 @@ from .radial import (
 # together with the boundary/prominence logic in _find_peak_in_curve.
 _PEAK_MIN_PROMINENCE = 0.001
 _PEAK_BOUNDARY_THRESHOLD = 0.8
+_PEAK_MAX_RADIUS = 0.9
 
 
 def _preprocess_dcr_image(image: np.ndarray, windowing: bool = True) -> np.ndarray:
@@ -145,7 +146,7 @@ def _find_peak_in_curve(
     radii: np.ndarray,
     d_curve: np.ndarray,
     r_min: float = 0.0,
-    r_max: float = 0.9,
+    r_max: float = _PEAK_MAX_RADIUS,
     min_amplitude: float = 0.0,
 ) -> tuple[float, float]:
     """
@@ -730,15 +731,21 @@ def _dcr_curve_3d_sectioned(
                 sigma_max=sigma_max_r,
             )
 
-            for sigma_hp in refined_sigmas:
+            for sigma_hp in np.unique(refined_sigmas):
                 filtered = _highpass_filter(image, sigma_hp)
                 sr = _compute_decorrelation_curve_sectioned(filtered, **common_kwargs)  # type: ignore[arg-type]
                 radii, d_curve, _ = sr[sector_name]
+                # Search the narrowed interval on the shared radial grid.
                 r_peak, a_peak = _find_peak_in_curve(
-                    radii, d_curve, min_amplitude=min_amplitude
+                    radii,
+                    d_curve,
+                    r_min=r_min2,
+                    r_max=min(r_max2, _PEAK_MAX_RADIUS),
+                    min_amplitude=min_amplitude,
                 )
                 all_peaks[sector_name].append((r_peak, a_peak))
-                peak_sigmas[sector_name].append(float(sigma_hp))
+                if return_curves:
+                    all_curves[sector_name].append(asnumpy(d_curve))
                 del filtered
 
     # --- Step 5: Compute resolution for each sector ---
@@ -804,7 +811,8 @@ def dcr_curve_3d_sectioned(
     windowing : bool
         Apply Tukey window for edge apodization (default: True).
     refine : bool
-        Two-pass refinement (default: True).
+        Two-pass refinement (default: True). Each distinct refined sigma is
+        evaluated once per sector.
     quantize : bool
         Truncate d(r) to 3 decimal places (ImDecorr convention).
         Default: False.
@@ -820,7 +828,8 @@ def dcr_curve_3d_sectioned(
         - ``"resolution"`` : float — estimated resolution in physical units,
           or NaN when the sector's curve has no interior peak
         - ``"radii"`` : np.ndarray — normalized frequencies (0..1)
-        - ``"curves"`` : list[np.ndarray] — decorrelation curves (d₀ + highpass)
+        - ``"curves"`` : list[np.ndarray] — d₀, coarse high-pass curves, and
+          any refined high-pass curves, all on the same radial grid
         - ``"peaks"`` : np.ndarray, shape (N, 2) — [r_peak, amplitude] per curve
         - ``"k_max"`` : float — physical k_max for the sector
     """
@@ -870,11 +879,13 @@ def _generate_highpass_sigmas(
     sigma_min : float
         Minimum sigma (floor at 1.0 pixel).
     sigma_max : float or None
-        Maximum sigma. If None, uses min(image_shape) / 2.
+        Maximum sigma, raised to sigma_min if needed. If None, starts at
+        min(image_shape) / 2.
     """
     sigma_min = max(sigma_min, 1.0)
     if sigma_max is None:
         sigma_max = min(image_shape) / 2.0
+    sigma_max = max(sigma_min, sigma_max)
     if num_highpass <= 1:
         return np.array([sigma_min], dtype=np.float32)
     log_min = np.log(sigma_min)
