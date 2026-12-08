@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 
 import numpy as np
 
-from cubic.cuda import asnumpy, to_same_device
+from cubic.cuda import asnumpy, on_device_of, to_same_device
 from cubic.image_utils import (
     crop_bl,
     crop_br,
@@ -102,6 +102,18 @@ def _frc_dataset(
     data_set.correlation["frequency"] = spatial_freq[valid]
     data_set.correlation["points-x-bin"] = n_points[valid]
     return data_set
+
+
+def _centered_fft_pair(
+    image1: np.ndarray, image2: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute mean-subtracted, unshifted FFTs on the first image's device."""
+    image2 = to_same_device(image2, image1)
+    with on_device_of(image1):
+        return (
+            np.fft.fftn(image1 - image1.mean()),
+            np.fft.fftn(image2 - image2.mean()),
+        )
 
 
 def frc_checkerboard_split(
@@ -203,9 +215,7 @@ class FRC(object):
             raise ValueError("Fourier ring correlation requires 2D images.")
 
         self.iterator = iterator
-        # Compute unshifted FFT (mean-subtracted, no fftshift)
-        self.fft_image1 = np.fft.fftn(image1 - image1.mean())
-        self.fft_image2 = np.fft.fftn(image2 - image2.mean())
+        self.fft_image1, self.fft_image2 = _centered_fft_pair(image1, image2)
 
     def execute(self):
         """Calculate the FRC."""
@@ -260,9 +270,7 @@ def _calculate_frc_core(
 
     if backend == "hist":
         # Histogram backend using radial binning
-        # Compute unshifted FFT
-        fft_image1 = np.fft.fftn(image1 - image1.mean())
-        fft_image2 = np.fft.fftn(image2 - image2.mean())
+        fft_image1, fft_image2 = _centered_fft_pair(image1, image2)
 
         # Build radial bins
         shape = fft_image1.shape
@@ -556,6 +564,8 @@ def calculate_frc(
     """
     Calculate a regular FRC with single or two image inputs.
 
+    For two inputs, the Fourier transforms use the first image's device.
+
     Args:
         bin_delta: Bin width (step size between bins). Controls binning resolution
                    for both backends. Default: 1.
@@ -778,9 +788,7 @@ class DirectionalFSC(object):
             raise ValueError("Image dimensions do not match")
 
         self.iterator = iterator
-        # Compute unshifted FFT (mean-subtracted, no fftshift)
-        self.fft_image1 = np.fft.fftn(image1 - image1.mean())
-        self.fft_image2 = np.fft.fftn(image2 - image2.mean())
+        self.fft_image1, self.fft_image2 = _centered_fft_pair(image1, image2)
 
     def execute(self):
         """Calculate the FSC."""
@@ -841,7 +849,10 @@ def calculate_sectioned_fsc(
     readout_noise_rms: float = 0.0,
     rng: np.random.Generator | int | None = None,
 ) -> FourierCorrelationDataCollection:
-    """Calculate sectioned FSC for one or two images."""
+    """Calculate sectioned FSC for one or two images.
+
+    For two inputs, the Fourier transforms use the first image's device.
+    """
     single_image = image2 is None
     _validate_angle_delta(angle_delta)
 
@@ -951,9 +962,7 @@ def _calculate_fsc_sectioned_hist(
     # - theta ≈ 90° = XY-dominated frequencies → XY resolution
     n_angle, angle_edges = _sector_edges(angle_delta, min_sectors=2)
 
-    # Compute FFT
-    fft_image1 = np.fft.fftn(image1 - image1.mean())
-    fft_image2 = np.fft.fftn(image2 - image2.mean())
+    fft_image1, fft_image2 = _centered_fft_pair(image1, image2)
 
     shape = image1.shape
 
@@ -1437,6 +1446,8 @@ def fsc_resolution(
 ) -> dict[str, float]:
     """
     Calculate either single- or two-image FSC-based 3D image resolution.
+
+    For two inputs, the Fourier transforms use the first image's device.
 
     Args:
         image1: First 3D input image

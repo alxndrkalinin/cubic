@@ -29,6 +29,7 @@ from cubic.metrics.spectral.frc import (
     _fsc_extract_resolution,
     _apply_cutoff_correction,
     _warn_if_below_split_floor,
+    _calculate_fsc_sectioned_hist,
 )
 from cubic.metrics.spectral.radial import (
     _kmax_phys,
@@ -116,6 +117,66 @@ def _gpu_available() -> bool:
     if not hasattr(_gpu_available, "_cached"):
         _gpu_available._cached = CUDAManager().get_num_gpus() > 0  # type: ignore[attr-defined]
     return _gpu_available._cached  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("backend", ["mask", "hist"])
+@pytest.mark.parametrize("first_on_gpu", [False, True])
+def test_two_image_frc_with_mixed_devices(
+    backend: str, first_on_gpu: bool, gpu_available: bool
+) -> None:
+    """A mixed NumPy/CuPy pair gives the same curve as a NumPy pair."""
+    if not gpu_available:
+        pytest.skip("requires a CUDA GPU")
+    rng = np.random.default_rng(42)
+    image1 = rng.normal(size=(16, 20))
+    image2 = image1 + rng.normal(size=image1.shape)
+    expected = calculate_frc(image1, image2, backend=backend, zero_padding=False)
+
+    first, second = (
+        (ascupy(image1), image2) if first_on_gpu else (image1, ascupy(image2))
+    )
+    result = calculate_frc(first, second, backend=backend, zero_padding=False)
+
+    assert expected.correlation["correlation"].size
+    np.testing.assert_allclose(
+        result.correlation["correlation"],
+        expected.correlation["correlation"],
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+
+@pytest.mark.parametrize("backend", ["mask", "hist"])
+@pytest.mark.parametrize("first_on_gpu", [False, True])
+def test_two_image_sectioned_fsc_with_mixed_devices(
+    backend: str, first_on_gpu: bool, gpu_available: bool
+) -> None:
+    """Both sectioned FSC backends accept one NumPy and one CuPy volume."""
+    if not gpu_available:
+        pytest.skip("requires a CUDA GPU")
+    rng = np.random.default_rng(42)
+    image1 = rng.normal(size=(12, 16, 20))
+    image2 = image1 + rng.normal(size=image1.shape)
+    first, second = (
+        (ascupy(image1), image2) if first_on_gpu else (image1, ascupy(image2))
+    )
+
+    if backend == "mask":
+        expected = dict(calculate_sectioned_fsc(image1, image2, angle_delta=30))
+        result = dict(calculate_sectioned_fsc(first, second, angle_delta=30))
+    else:
+        expected, _ = _calculate_fsc_sectioned_hist(image1, image2, angle_delta=30)
+        result, _ = _calculate_fsc_sectioned_hist(first, second, angle_delta=30)
+
+    assert result.keys() == expected.keys()
+    assert any(dataset.correlation["correlation"].size for dataset in expected.values())
+    for angle in expected:
+        np.testing.assert_allclose(
+            result[angle].correlation["correlation"],
+            expected[angle].correlation["correlation"],
+            rtol=1e-5,
+            atol=1e-6,
+        )
 
 
 def _middle_slice(volume: np.ndarray) -> np.ndarray:
