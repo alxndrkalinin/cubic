@@ -3,6 +3,7 @@
 import inspect
 import warnings
 import itertools
+from importlib import import_module
 from collections.abc import Iterator, Sequence
 
 import numpy as np
@@ -19,6 +20,7 @@ from ..cuda import (
     asnumpy,
     to_device,
     get_device,
+    on_device_of,
     to_same_device,
 )
 from ..scipy import ndimage as _ndimage
@@ -70,6 +72,12 @@ def downscale_and_filter(
     np.ndarray
         Filtered and downsampled image.
 
+    Notes
+    -----
+    When available, cuCIM rank median filters 2D uint8 GPU images in reflect
+    mode with square footprints. Both image sides must be at least 256 pixels
+    and the filter width must be odd and at least 25 pixels for this path.
+
     """
     if filter_shape not in ("square", "circular"):
         raise ValueError("filter_shape must be 'square' or 'circular'.")
@@ -91,6 +99,29 @@ def downscale_and_filter(
             )
 
     if filter_shape == "square":
+        # Rank median's histogram backend is useful for large windows on 2D
+        # uint8 images and uses the same reflected edges as ndimage.
+        if (
+            filter_mode == "reflect"
+            and image.ndim == 2
+            and image.dtype == np.uint8
+            and min(image.shape) >= 256
+            and isinstance(filter_size, (int, np.integer))
+            and filter_size >= 25
+            and filter_size % 2 == 1
+            and get_device(image) == "GPU"
+        ):
+            try:
+                rank = import_module("cucim.skimage.filters.rank")
+            except ModuleNotFoundError as exc:
+                if exc.name not in ("cucim", "cucim.skimage.filters.rank"):
+                    raise
+            else:
+                with on_device_of(image):
+                    footprint = np.ones_like(
+                        image, shape=(filter_size, filter_size), dtype=bool
+                    )
+                    return rank.median(image, footprint)
         return _ndimage.median_filter(image, size=filter_size, mode=filter_mode)
 
     if image.ndim == 2:
