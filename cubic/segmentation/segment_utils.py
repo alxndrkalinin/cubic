@@ -64,7 +64,8 @@ def downscale_and_filter(
     filter_shape : str, optional
         Shape of the filter kernel: ``"square"`` (cube in 3D) uses
         ``scipy.ndimage.median_filter(size=filter_size)`` which supports
-        boundary modes; ``"circular"`` (ball in 3D) uses
+        boundary modes, or cuCIM rank median for the GPU inputs listed in
+        the Notes; ``"circular"`` (ball in 3D) uses
         ``skimage.filters.median`` with a shaped footprint.
     filter_mode : str, optional
         Boundary mode for the median filter, by default ``"nearest"``.
