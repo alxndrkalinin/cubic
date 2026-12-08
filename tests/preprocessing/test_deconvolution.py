@@ -259,6 +259,26 @@ def test_richardson_lucy_xp_mask_does_not_mutate_caller() -> None:
     assert np.array_equal(image, original)
 
 
+@pytest.mark.parametrize("noncirc", [False, True])
+def test_richardson_lucy_xp_low_precision_mask_keeps_image_precision(
+    noncirc: bool,
+) -> None:
+    """A float32 mask gives the float64 result of the same float64 mask."""
+    rng = np.random.default_rng(0)
+    image = rng.uniform(0.5, 1.5, size=(16, 18))
+    psf = _gaussian_psf((5, 5), sigmas=(1.2, 1.2), dtype=np.float64)
+    mask = np.ones_like(image)
+    mask[4:8, 5:9] = 0
+
+    expected = richardson_lucy_xp(image, psf, n_iter=3, noncirc=noncirc, mask=mask)
+    result = richardson_lucy_xp(
+        image, psf, n_iter=3, noncirc=noncirc, mask=mask.astype(np.float32)
+    )
+
+    assert result.dtype == np.float64
+    np.testing.assert_allclose(result, expected, rtol=1e-12, atol=0)
+
+
 @pytest.mark.parametrize("use_mask", [False, True])
 @pytest.mark.parametrize("device", ["CPU", "GPU"])
 def test_richardson_lucy_xp_noncirc_first_update(

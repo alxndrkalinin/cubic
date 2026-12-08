@@ -182,7 +182,12 @@ def richardson_lucy_xp(
         # Match the image's centered placement in the extended domain.
         crop_center(htones, orig_size)[...] = 1 if mask is None else mask
     else:
-        htones = np.ones_like(image) if mask is None else mask
+        # A lower-precision mask must not lower the precision of H^T(M).
+        htones = (
+            np.ones_like(image)
+            if mask is None
+            else mask.astype(image.dtype, copy=False)
+        )
 
     htones = np.real(np.fft.ifftn(np.fft.fftn(htones) * otf_conj))
     htones[htones < 1e-6] = 1
