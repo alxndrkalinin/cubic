@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 import numpy as np
 import pytest
+from scipy.ndimage import gaussian_filter1d
 
 
 def _require_cellpose_v4() -> None:
@@ -217,6 +218,38 @@ def test_tile_normalization_preserves_2d_shape_and_input(
     # near 0.5; the unnormalized ramps have medians of 15 or more.
     assert abs(np.median(result_host) - 0.5) < 0.15
     np.testing.assert_allclose(result_host, asnumpy(expected).reshape(image.shape))
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize("norm3d", [False, True], ids=["plane-bounds", "volume-bounds"])
+def test_tile_normalization_3d_bounds(
+    use_gpu: bool, norm3d: bool, gpu_available: bool
+) -> None:
+    """A ZYX image uses per-plane or volume-wide bounds as requested."""
+    from cubic.cuda import ascupy, asnumpy, get_device
+    from cubic.segmentation.cellpose_sam_gpu import _normalize99_tile_gpu
+
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    ramp = np.arange(80, dtype=np.float32).reshape(8, 10)
+    volume = np.stack((ramp, 40 + 2 * ramp, 150 + 3 * ramp))
+    source = ascupy(volume) if use_gpu else volume.copy()
+
+    # Each plane fits in one tile. Its percentile bounds are uniform in XY and
+    # smoothed along Z. Volume mode then averages these bounds across planes.
+    bounds = np.percentile(volume, (1, 99), axis=(1, 2))
+    bounds = gaussian_filter1d(bounds, 1, axis=1)
+    if norm3d:
+        bounds = bounds.mean(axis=1, keepdims=True)
+    lower, upper = bounds[..., None, None]
+    expected = (volume - lower) / (upper - lower)
+
+    result = _normalize99_tile_gpu(source, blocksize=16, norm3D=norm3d, is3D=True)
+    assert get_device(result) == ("GPU" if use_gpu else "CPU")
+    assert result.shape == volume.shape
+    assert result.dtype == volume.dtype
+    np.testing.assert_array_equal(asnumpy(source), volume)
+    np.testing.assert_allclose(asnumpy(result), expected, rtol=2e-6, atol=3e-7)
 
 
 def test_parity_2d_vs_stock(

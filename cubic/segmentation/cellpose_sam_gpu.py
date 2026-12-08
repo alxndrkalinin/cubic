@@ -59,14 +59,16 @@ def _require_cellpose() -> None:
 # --------------------------------------------------------------------------- #
 # device-aware resize (replaces cv2-based transforms.resize_image/resize_safe)
 # --------------------------------------------------------------------------- #
-def _resize2d(img: Any, Ly: int, Lx: int, order: int, no_channels: bool) -> Any:
+def _resize2d(
+    img: Any, Ly: int, Lx: int, order: int, no_channels: bool, *, mode: str = "constant"
+) -> Any:
     """Resize a single 2D (optionally multi-channel) image, preserving dtype."""
     out_shape = (Ly, Lx) if (img.ndim == 2 or no_channels) else (Ly, Lx, img.shape[-1])
     res = _sk_transform.resize(
         img,
         out_shape,
         order=order,
-        mode="constant",
+        mode=mode,
         anti_aliasing=False,
         preserve_range=True,
     )
@@ -561,8 +563,8 @@ def _normalize99_tile_gpu(
     Device fixes vs upstream: ``np.zeros`` tile/x01/x99 buffers → ``xp.zeros``;
     ``np.array(list-of-arrays)`` → ``xp.stack`` (a Python list of CuPy arrays does
     not dispatch through ``np.array``); ``scipy.ndimage.gaussian_filter1d`` →
-    ``cubic.scipy.ndimage`` (cupyx on GPU); ``cv2.resize`` → :func:`resize_gpu`
-    (which preserves the channel axis, so the cv2 singleton re-add is dropped).
+    ``cubic.scipy.ndimage`` (cupyx on GPU); ``cv2.resize`` → :func:`_resize2d`
+    with edge replication and the channel axis preserved.
     The upstream ``norm3D=False, Lz>1`` branch has a typo (``x99`` assigned from
     ``x01_rsz``, forcing ``x99==x01`` → ``ZeroDivisionError``); fixed here so the
     branch is usable. Normalization runs on the ZYXC view before the input shape
@@ -646,22 +648,21 @@ def _normalize99_tile_gpu(
         x01_tiles_z = _ndimage.gaussian_filter1d(x01_tiles_z, smooth3D, axis=a)
         x99_tiles_z = _ndimage.gaussian_filter1d(x99_tiles_z, smooth3D, axis=a)
 
+    # Replicate the outer tile bounds, matching cv2.resize at the image edges.
     if not norm3D and Lz > 1:
         x01 = xp.zeros((len(x01_tiles_z), Ly, Lx, nchan), "float32")
         x99 = xp.zeros((len(x01_tiles_z), Ly, Lx, nchan), "float32")
         for z in range(Lz):
-            # resize_gpu keeps the channel axis (unlike cv2, which drops a
-            # singleton), so assign the result directly
-            x01[z] = resize_gpu(x01_tiles_z[z], Ly=Ly, Lx=Lx, order=1)
-            x99[z] = resize_gpu(x99_tiles_z[z], Ly=Ly, Lx=Lx, order=1)
+            x01[z] = _resize2d(x01_tiles_z[z], Ly, Lx, 1, False, mode="edge")
+            x99[z] = _resize2d(x99_tiles_z[z], Ly, Lx, 1, False, mode="edge")
         if float((x99 - x01).min()) < 1e-3:
             raise ZeroDivisionError(
                 "cannot use norm3D=False with tile_norm, sample is too sparse; "
                 "set norm3D=True or tile_norm=0"
             )
     else:
-        x01 = resize_gpu(x01_tiles_z.mean(axis=0), Ly=Ly, Lx=Lx, order=1)
-        x99 = resize_gpu(x99_tiles_z.mean(axis=0), Ly=Ly, Lx=Lx, order=1)
+        x01 = _resize2d(x01_tiles_z.mean(axis=0), Ly, Lx, 1, False, mode="edge")
+        x99 = _resize2d(x99_tiles_z.mean(axis=0), Ly, Lx, 1, False, mode="edge")
 
     # Normalize in ZYXC order so each pixel uses its local bounds.
     normalized = img - x01
