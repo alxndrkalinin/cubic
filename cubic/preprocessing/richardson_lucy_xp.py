@@ -85,7 +85,10 @@ def richardson_lucy_xp(
     n_iter : int, default=10
         Number of iterations.
     noncirc : bool, default=False
-        Enable non-circulant edge handling (matched path only).
+        Enable non-circulant edge handling (matched path only). The image is
+        extended by the PSF support, and the added border is treated as
+        unobserved, so it contributes to neither the data term nor the
+        normalization.
     mask : np.ndarray | None, default=None
         Mask array (matched path only). Must match the image's shape and device.
     observer_fn : Callable | None, default=None
@@ -170,11 +173,21 @@ def richardson_lucy_xp(
     else:
         estimate = image
 
-    htones = np.ones_like(image)
-    if mask is not None:
-        # Match the image's centered placement in the extended domain. Keep
-        # the same exterior weights as the unmasked non-circulant path.
-        crop_center(htones, mask.shape)[...] = mask
+    # Sensitivity map H^T(M), with M = 1 on observed pixels and 0 elsewhere:
+    # outside the image in the extended domain, and on masked-out pixels. The
+    # ratio below is zero on unobserved pixels, so they must not contribute
+    # to the normalization either (Bertero and Boccacci 2005).
+    if noncirc:
+        htones = np.zeros_like(image)
+        # Match the image's centered placement in the extended domain.
+        crop_center(htones, orig_size)[...] = 1 if mask is None else mask
+    else:
+        # A lower-precision mask must not lower the precision of H^T(M).
+        htones = (
+            np.ones_like(image)
+            if mask is None
+            else mask.astype(image.dtype, copy=False)
+        )
 
     htones = np.real(np.fft.ifftn(np.fft.fftn(htones) * otf_conj))
     htones[htones < 1e-6] = 1
