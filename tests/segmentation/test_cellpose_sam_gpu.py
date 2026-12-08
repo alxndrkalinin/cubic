@@ -213,6 +213,9 @@ def test_tile_normalization_preserves_2d_shape_and_input(
     assert result.dtype == image.dtype
     result_host = asnumpy(result)
     assert np.isfinite(result_host).all()
+    # Tile bounds map local percentiles near 0 and 1, so the median pixel lands
+    # near 0.5; the unnormalized ramps have medians of 15 or more.
+    assert abs(np.median(result_host) - 0.5) < 0.15
     np.testing.assert_allclose(result_host, asnumpy(expected).reshape(image.shape))
 
 
