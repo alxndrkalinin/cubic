@@ -175,9 +175,11 @@ def test_img_mse_shape_mismatch_raises() -> None:
 
 
 @pytest.mark.parametrize("use_gpu", [False, True])
+@pytest.mark.parametrize("shape", [(), (2, 3)], ids=["scalar", "image"])
 @pytest.mark.parametrize(
     "a_value, a_dtype, b_value, b_dtype",
     [
+        (0, np.bool_, 1, np.bool_),
         # Unsigned pixels must not wrap around when subtracted.
         (0, np.uint8, 20, np.uint8),
         (0, np.uint16, 65535, np.uint16),
@@ -195,14 +197,15 @@ def test_img_mse_integer_pixels(
     a_dtype: type,
     b_value: int,
     b_dtype: type,
+    shape: tuple[int, ...],
     use_gpu: bool,
     gpu_available: bool,
 ) -> None:
     """Compute the exact squared difference of integer pixels in either order."""
     if use_gpu and not gpu_available:
         pytest.skip("GPU not available")
-    a = np.full((2, 3), a_value, dtype=a_dtype)
-    b = np.full((2, 3), b_value, dtype=b_dtype)
+    a = np.full(shape, a_value, dtype=a_dtype)
+    b = np.full(shape, b_value, dtype=b_dtype)
     if use_gpu:
         a, b = ascupy(a), ascupy(b)
     expected = float((a_value - b_value) ** 2)
