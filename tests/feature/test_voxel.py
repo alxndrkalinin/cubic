@@ -94,6 +94,23 @@ def test_norm_features_by_range_integer_zero_range() -> None:
     )
 
 
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_norm_features_by_range_empty_features(
+    use_gpu: bool, gpu_available: bool
+) -> None:
+    """Normalization preserves the number of rows when no features are selected."""
+    if use_gpu and not gpu_available:
+        pytest.skip("GPU not available")
+    values = np.empty((3, 0))
+    if use_gpu:
+        values = ascupy(values)
+
+    result = voxel.norm_features_by_range(values, [], {})
+
+    assert result.shape == (3, 0)
+    assert get_device(result) == get_device(values)
+
+
 def test_extract_features_normalizes_on_gpu(gpu_available: bool) -> None:
     """Host range bounds normalize a device-resident feature matrix."""
     if not gpu_available:

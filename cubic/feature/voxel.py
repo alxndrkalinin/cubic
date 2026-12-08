@@ -168,7 +168,7 @@ def norm_features_by_range(
     # infinities.
     bounds = np.array(
         [[float(min_max_ranges[f][0]), float(min_max_ranges[f][1])] for f in features]
-    )
+    ).reshape(-1, 2)
     mins = bounds[:, 0]
     ranges = bounds[:, 1] - mins
     ranges[ranges == 0] = np.finfo(np.float32).eps
