@@ -189,8 +189,8 @@ def morphology_correlations(
                 correlations[th] = _nan_dict(feature_names)
                 continue
 
-            true_ids = to_same_device(true_ids.ravel(), sorted_true)
-            pred_ids = to_same_device(pred_ids.ravel(), sorted_pred)
+            true_ids = to_same_device(true_ids, sorted_true).ravel()
+            pred_ids = to_same_device(pred_ids, sorted_pred).ravel()
             true_rows, true_found = _label_rows(sorted_true, true_ids)
             pred_rows, pred_found = _label_rows(sorted_pred, pred_ids)
             valid_pairs = true_found & pred_found
