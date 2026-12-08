@@ -175,54 +175,37 @@ def test_img_mse_shape_mismatch_raises() -> None:
 
 
 @pytest.mark.parametrize("use_gpu", [False, True])
-@pytest.mark.parametrize("dtype, value", [(np.uint8, 20), (np.uint16, 65535)])
-def test_img_mse_unsigned_pixels(
-    dtype: type, value: int, use_gpu: bool, gpu_available: bool
-) -> None:
-    """Subtract and square unsigned pixels in a dtype that can hold the error."""
-    if use_gpu and not gpu_available:
-        pytest.skip("GPU not available")
-    a = np.zeros((2, 3), dtype=dtype)
-    b = np.full_like(a, value)
-    if use_gpu:
-        a, b = ascupy(a), ascupy(b)
-
-    assert float(img_mse(a, b)) == value**2
-    assert float(img_mse(b, a)) == value**2
-
-
-@pytest.mark.parametrize("use_gpu", [False, True])
-def test_img_mse_keeps_adjacent_uint64_values_distinct(
-    use_gpu: bool, gpu_available: bool
-) -> None:
-    """A cast before subtraction would collapse adjacent large values."""
-    if use_gpu and not gpu_available:
-        pytest.skip("GPU not available")
-    a = np.array([2**64 - 1], dtype=np.uint64)
-    b = np.array([2**64 - 2], dtype=np.uint64)
-    if use_gpu:
-        a, b = ascupy(a), ascupy(b)
-
-    assert float(img_mse(a, b)) == 1.0
-    assert float(img_mse(b, a)) == 1.0
-
-
-@pytest.mark.parametrize("use_gpu", [False, True])
 @pytest.mark.parametrize(
-    "signed, unsigned",
-    [(2**63 - 1, 2**63), (2**63 - 1, 2**63 - 2), (-3, 2), (-(2**63), 2**64 - 1)],
+    "a_value, a_dtype, b_value, b_dtype",
+    [
+        # Unsigned pixels must not wrap around when subtracted.
+        (0, np.uint8, 20, np.uint8),
+        (0, np.uint16, 65535, np.uint16),
+        # A cast before subtraction would collapse adjacent large values.
+        (2**64 - 1, np.uint64, 2**64 - 2, np.uint64),
+        # Mixed signed and unsigned codes, including negative pixels.
+        (2**63 - 1, np.int64, 2**63, np.uint64),
+        (2**63 - 1, np.int64, 2**63 - 2, np.uint64),
+        (-3, np.int64, 2, np.uint64),
+        (-(2**63), np.int64, 2**64 - 1, np.uint64),
+    ],
 )
-def test_img_mse_mixed_wide_integers(
-    signed: int, unsigned: int, use_gpu: bool, gpu_available: bool
+def test_img_mse_integer_pixels(
+    a_value: int,
+    a_dtype: type,
+    b_value: int,
+    b_dtype: type,
+    use_gpu: bool,
+    gpu_available: bool,
 ) -> None:
-    """Keep adjacent mixed integer codes distinct and handle negative pixels."""
+    """Compute the exact squared difference of integer pixels in either order."""
     if use_gpu and not gpu_available:
         pytest.skip("GPU not available")
-    a = np.array([signed], dtype=np.int64)
-    b = np.array([unsigned], dtype=np.uint64)
+    a = np.full((2, 3), a_value, dtype=a_dtype)
+    b = np.full((2, 3), b_value, dtype=b_dtype)
     if use_gpu:
         a, b = ascupy(a), ascupy(b)
-    expected = float((signed - unsigned) ** 2)
+    expected = float((a_value - b_value) ** 2)
 
     assert float(img_mse(a, b)) == expected
     assert float(img_mse(b, a)) == expected
