@@ -194,8 +194,7 @@ def _uint64_distance(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     The larger minus the smaller always fits in uint64, and modular uint64
     subtraction gives it exactly whatever the operands' signs.
     """
-    larger = np.maximum(x, y).view(np.uint64)
-    return np.subtract(larger, np.minimum(x, y).view(np.uint64), out=larger)
+    return np.maximum(x, y).view(np.uint64) - np.minimum(x, y).view(np.uint64)
 
 
 def img_mse(
