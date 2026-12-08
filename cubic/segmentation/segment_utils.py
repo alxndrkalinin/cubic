@@ -182,7 +182,7 @@ _CUCIM_USES_MAX_SIZE: bool = (
 def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
     """Remove objects smaller than ``min_size`` on either device.
 
-    Backends with an inclusive cutoff use ``max_size=min_size - 1``.
+    Backends with an inclusive cutoff use ``max_size=max(1, min_size) - 1``.
     """
     if get_device(label_img) == "GPU":
         if _cu_morphology is None:
@@ -191,17 +191,21 @@ def _remove_small_objects(label_img: np.ndarray, min_size: int) -> np.ndarray:
                 f"{GPU_INSTALL_HINT}, or move the input to CPU."
             )
         if _CUCIM_USES_MAX_SIZE:
-            return _cu_morphology.remove_small_objects(label_img, max_size=min_size - 1)
+            return _cu_morphology.remove_small_objects(
+                label_img, max_size=max(1, min_size) - 1
+            )
         return _cu_morphology.remove_small_objects(label_img, min_size=min_size)
     if _SKIMAGE_USES_MAX_SIZE:
-        return _sk_morphology.remove_small_objects(label_img, max_size=min_size - 1)  # type: ignore[call-arg]
+        return _sk_morphology.remove_small_objects(  # type: ignore[call-arg]
+            label_img, max_size=max(1, min_size) - 1
+        )
     return _sk_morphology.remove_small_objects(label_img, min_size=min_size)
 
 
 def _remove_small_holes(mask: np.ndarray, area_threshold: int) -> np.ndarray:
     """Fill holes smaller than ``area_threshold`` on either device.
 
-    Backends with an inclusive cutoff use ``max_size=area_threshold - 1``.
+    Backends with an inclusive cutoff use ``max_size=max(1, area_threshold) - 1``.
     """
     if get_device(mask) == "GPU":
         if _cu_morphology is None:
@@ -210,10 +214,14 @@ def _remove_small_holes(mask: np.ndarray, area_threshold: int) -> np.ndarray:
                 f"{GPU_INSTALL_HINT}, or move the input to CPU."
             )
         if _CUCIM_USES_MAX_SIZE:
-            return _cu_morphology.remove_small_holes(mask, max_size=area_threshold - 1)
+            return _cu_morphology.remove_small_holes(
+                mask, max_size=max(1, area_threshold) - 1
+            )
         return _cu_morphology.remove_small_holes(mask, area_threshold=area_threshold)
     if _SKIMAGE_USES_MAX_SIZE:
-        return _sk_morphology.remove_small_holes(mask, max_size=area_threshold - 1)  # type: ignore[call-arg]
+        return _sk_morphology.remove_small_holes(  # type: ignore[call-arg]
+            mask, max_size=max(1, area_threshold) - 1
+        )
     return _sk_morphology.remove_small_holes(mask, area_threshold=area_threshold)
 
 
