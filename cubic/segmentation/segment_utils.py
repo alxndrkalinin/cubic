@@ -4,7 +4,6 @@ import inspect
 import warnings
 import itertools
 from types import ModuleType
-from importlib import import_module
 from collections.abc import Iterator, Sequence
 
 import numpy as np
@@ -15,6 +14,10 @@ try:
     from cucim.skimage import morphology as _cu_morphology
 except ImportError:  # cucim is an optional GPU-only dep
     _cu_morphology = None  # type: ignore[assignment]
+try:
+    from cucim.skimage.filters import rank as _cu_rank
+except ImportError:  # rank filters ship with cuCIM 26.10
+    _cu_rank = None  # type: ignore[assignment]
 
 from ..cuda import (
     GPU_INSTALL_HINT,
@@ -126,7 +129,8 @@ def _rank_median(
     None is returned for other inputs and when cuCIM has no rank filters.
     """
     if not (
-        filter_mode == "reflect"
+        _cu_rank is not None
+        and filter_mode == "reflect"
         and image.ndim == 2
         and image.dtype == np.uint8
         and min(image.shape) >= 256
@@ -137,15 +141,9 @@ def _rank_median(
         and get_device(image) == "GPU"
     ):
         return None
-    try:
-        rank = import_module("cucim.skimage.filters.rank")
-    except ModuleNotFoundError as exc:
-        if exc.name not in ("cucim", "cucim.skimage.filters.rank"):
-            raise
-        return None
     with on_device_of(image):
         footprint = np.ones_like(image, shape=(filter_size, filter_size), dtype=bool)
-        return rank.median(image, footprint)
+        return _cu_rank.median(image, footprint)
 
 
 def check_labeled_binary(image):
