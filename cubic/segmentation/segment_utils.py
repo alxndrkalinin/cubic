@@ -100,30 +100,9 @@ def downscale_and_filter(
             )
 
     if filter_shape == "square":
-        # Rank median's histogram backend is useful for large windows on 2D
-        # uint8 images and uses the same reflected edges as ndimage.
-        if (
-            filter_mode == "reflect"
-            and image.ndim == 2
-            and image.dtype == np.uint8
-            and min(image.shape) >= 256
-            and isinstance(filter_size, (int, np.integer))
-            and filter_size >= 25
-            and filter_size % 2 == 1
-            and filter_size // 2 <= min(image.shape)
-            and get_device(image) == "GPU"
-        ):
-            try:
-                rank = import_module("cucim.skimage.filters.rank")
-            except ModuleNotFoundError as exc:
-                if exc.name not in ("cucim", "cucim.skimage.filters.rank"):
-                    raise
-            else:
-                with on_device_of(image):
-                    footprint = np.ones_like(
-                        image, shape=(filter_size, filter_size), dtype=bool
-                    )
-                    return rank.median(image, footprint)
+        filtered = _rank_median(image, filter_size, filter_mode)
+        if filtered is not None:
+            return filtered
         return _ndimage.median_filter(image, size=filter_size, mode=filter_mode)
 
     if image.ndim == 2:
@@ -134,6 +113,38 @@ def downscale_and_filter(
         raise ValueError("Image must be 2D or 3D.")
 
     return filters.median(image, footprint=footprint)
+
+
+def _rank_median(
+    image: np.ndarray, filter_size: int, filter_mode: str
+) -> np.ndarray | None:
+    """Square median through cuCIM rank median, or None where it does not apply.
+
+    Rank median's histogram backend is useful for large windows on 2D uint8
+    images and uses the same reflected edges as ``ndimage.median_filter``.
+    None is returned for other inputs and when cuCIM has no rank filters.
+    """
+    if not (
+        filter_mode == "reflect"
+        and image.ndim == 2
+        and image.dtype == np.uint8
+        and min(image.shape) >= 256
+        and isinstance(filter_size, (int, np.integer))
+        and filter_size >= 25
+        and filter_size % 2 == 1
+        and filter_size // 2 <= min(image.shape)
+        and get_device(image) == "GPU"
+    ):
+        return None
+    try:
+        rank = import_module("cucim.skimage.filters.rank")
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("cucim", "cucim.skimage.filters.rank"):
+            raise
+        return None
+    with on_device_of(image):
+        footprint = np.ones_like(image, shape=(filter_size, filter_size), dtype=bool)
+        return rank.median(image, footprint)
 
 
 def check_labeled_binary(image):
