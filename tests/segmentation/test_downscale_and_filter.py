@@ -129,6 +129,7 @@ def test_rank_histogram_eligibility(
     assert result is image
     if uses_rank:
         rank_median.assert_called_once()
+        assert rank_median.call_args.kwargs == {"backend": "histogram"}
         ndimage_median.assert_not_called()
     else:
         rank_median.assert_not_called()

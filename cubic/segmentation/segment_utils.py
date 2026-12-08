@@ -143,7 +143,8 @@ def _rank_median(
         return None
     with on_device_of(image):
         footprint = np.ones_like(image, shape=(filter_size, filter_size), dtype=bool)
-        return _cu_rank.median(image, footprint)
+        # The histogram backend raises instead of switching algorithms.
+        return _cu_rank.median(image, footprint, backend="histogram")
 
 
 def check_labeled_binary(image):
