@@ -1,0 +1,47 @@
+site_name: Cubic
+site_url: https://alxndrkalinin.github.io/cubic/
+site_description: CPU and GPU image processing for multidimensional microscopy
+repo_url: https://github.com/alxndrkalinin/cubic
+
+theme:
+  name: material
+  custom_dir: overrides
+  palette:
+    primary: teal
+    accent: teal
+  features:
+    - navigation.indexes
+    - content.code.copy
+
+plugins:
+  - search
+  - mkdocs-jupyter:
+      execute: false
+      include:
+        - "*.ipynb"
+      include_source: true
+      ignore_h1_titles: true
+      notebook_dirs:
+        examples: examples/notebooks
+
+markdown_extensions:
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - tables
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn
+
+nav:
+  - Home: index.md
+  - Examples:
+      - Overview: examples/index.md
+      - 2D resolution estimation: examples/resolution_estimation_2d.ipynb
+      - 3D resolution estimation: examples/resolution_estimation_3d.ipynb
+      - FRC and FSC split comparison: examples/split_comparison_frc_fsc.ipynb
+      - 3D deconvolution iteration count: examples/deconvolution_iterations_3d.ipynb
+      - Wiener–Butterworth deconvolution: examples/deconvolution_wb_backprojector_3d.ipynb
+      - 3D monolayer segmentation: examples/segmentation_3d_monolayer.ipynb
+      - 3D feature extraction: examples/feature_extraction_3d.ipynb
