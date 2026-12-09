@@ -7,7 +7,7 @@
 # feature extraction from 3D labeled volumes with `cubic`. The exact same
 # `regionprops_table` call runs on CPU (scikit-image) or GPU (cuCIM) depending
 # only on where the input arrays live — no code changes. We extract features on
-# both devices, verify the results are identical up to floating-point precision,
+# both devices, verify that the results agree within a numerical tolerance,
 # and compare wall-clock time.
 # 
 # **Dataset**: `cells3d` from scikit-image — a 3D fluorescence microscopy volume
@@ -44,7 +44,8 @@ print(f"GPU available: {USE_GPU}")
 # cells3d: (60, 2, 256, 256) in ZYX order; channel 1 = nuclei.
 # Keep the base arrays on CPU (NumPy); GPU copies are made later so both
 # feature-extraction paths see byte-identical inputs.
-nuclei = cells3d()[:, 1].astype(np.float32)
+# Use float64 inputs so both backends compute intensity means at the same precision.
+nuclei = cells3d()[:, 1].astype(np.float64)
 SPACING = (0.29, 0.26, 0.26)  # micrometers (Z, Y, X)
 XZ_ASPECT = SPACING[0] / SPACING[2]  # physical aspect for XZ views
 print(f"Volume shape: {nuclei.shape} (Z, Y, X)")
@@ -190,17 +191,23 @@ else:
 
 
 if props_gpu is not None:
+    assert props_cpu.keys() == props_gpu.keys()
     max_abs, worst = 0.0, ""
     for key in props_cpu:
         a = np.asarray(props_cpu[key], dtype=float)
         g = np.asarray(props_gpu[key], dtype=float)
+        np.testing.assert_allclose(a, g, rtol=1e-6, atol=1e-8, err_msg=key)
         diff = float(np.nanmax(np.abs(a - g))) if a.size else 0.0
         if diff > max_abs:
             max_abs, worst = diff, key
     same_cols = set(props_cpu) == set(props_gpu)
     print(f"Same columns on both devices: {same_cols} ({len(props_cpu)} columns)")
     print(f"Max absolute difference across all features: {max_abs:.2e} (in '{worst}')")
-    print("CPU and GPU feature values are identical up to floating-point precision.")
+    mean_delta = np.max(
+        np.abs(props_cpu["intensity_mean"] - props_gpu["intensity_mean"])
+    )
+    print(f"Max absolute difference in intensity_mean: {mean_delta:.2e}")
+    print("All feature columns agree within rtol=1e-6 and atol=1e-8.")
 else:
     print("GPU not available — parity check skipped.")
 
@@ -210,7 +217,7 @@ else:
 # In[8]:
 
 
-# Key morphological and intensity features (CPU results; GPU values are identical)
+# Key morphological and intensity features (CPU results)
 key_cols = [
     "label",
     "area",
@@ -261,10 +268,11 @@ plt.show()
 
 # ### Summary
 # 
-# `cubic` extracts the identical feature matrix on CPU and GPU from a single
+# `cubic` extracts matching feature matrices on CPU and GPU from the same
 # `regionprops_table` call — only the input array's device changes. Across all 16
 # morphometric and intensity properties, CPU (scikit-image) and GPU (cuCIM) values
-# agree to floating-point precision (max absolute difference printed above).
+# agree within the reported tolerances. The mean intensity comparison uses
+# `float64` inputs on both devices.
 # 
 # On an NVIDIA A40, GPU feature extraction runs roughly **8× faster** than CPU
 # for this 18-nucleus volume (~0.5 s vs ~4 s).
