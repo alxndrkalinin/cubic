@@ -95,6 +95,14 @@ pre-commit install
 Pre-commit will then run style checks automatically. Please open an issue or
 pull request on GitHub.
 
+### Preview the documentation
+
+Run the MkDocs preview from the repository root with [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv run --no-project --python 3.12 --with-requirements docs-requirements.txt mkdocs serve
+```
+
 ## Usage
 
 ### Example Notebooks
